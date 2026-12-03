@@ -28,6 +28,7 @@ public sealed class DemoTrafficGenerator : IAsyncDisposable
             new(20, VehicleSpeed),
             new(100, J1939Ccvs),
             new(500, Status),
+            new(100, Multiplexed),
         ];
         if (includeFd) _messages.Add(new(50, FdSensorBlock));
         if (includeXl) _messages.Add(new(200, XlBlock));
@@ -106,6 +107,31 @@ public sealed class DemoTrafficGenerator : IAsyncDisposable
         byte[] d = [0x01, (byte)(counter & 0xFF), 0, 0];
         BinaryPrimitives.WriteUInt16BigEndian(d.AsSpan(2), (ushort)(ms / 1000));
         return CanFrame.Classic(0x3E8, d);
+    }
+
+    /// <summary>A multiplexed message: byte 0 is the page, and each page carries different values.</summary>
+    private static CanFrame Multiplexed(long ms, int counter)
+    {
+        byte[] d = new byte[8];
+        int page = counter % 3;
+        d[0] = (byte)page;
+        switch (page)
+        {
+            case 0:
+                BinaryPrimitives.WriteUInt16LittleEndian(d.AsSpan(1), (ushort)((13.8 + 0.4 * Math.Sin(ms / 3000.0)) * 100)); // battery, 0.01 V
+                break;
+            case 1:
+                d[1] = (byte)(21 + 40); // ambient 21 °C, offset −40
+                break;
+            default:
+                uint odometer = 123_456 + (uint)(ms / 1000);
+                d[1] = (byte)odometer;
+                d[2] = (byte)(odometer >> 8);
+                d[3] = (byte)(odometer >> 16);
+                break;
+        }
+
+        return CanFrame.Classic(0x310, d);
     }
 
     private static CanFrame FdSensorBlock(long ms, int counter)

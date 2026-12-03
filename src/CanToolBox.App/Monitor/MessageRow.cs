@@ -28,6 +28,14 @@ public sealed partial class MessageRow : ObservableObject
 
     public string Type { get; }
 
+    /// <summary>The DBC message name, if a loaded DBC knows this ID.</summary>
+    [ObservableProperty]
+    public partial string Name { get; set; } = string.Empty;
+
+    /// <summary>The decoded signals of the last frame.</summary>
+    [ObservableProperty]
+    public partial string Signals { get; set; } = string.Empty;
+
     [ObservableProperty]
     public partial string Dlc { get; set; } = string.Empty;
 

@@ -4,6 +4,7 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:CanToolBox.App"
+        xmlns:signals="clr-namespace:CanToolBox.App.Signals"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
         Title="CANbus Tool Box" Height="760" Width="1280"
@@ -68,6 +69,11 @@
                           AutomationProperties.Name="Replay speed" IsEnabled="{Binding IsReplaying, Converter={StaticResource Not}}" />
                 <CheckBox Content="Loop" Margin="8,0,0,0" VerticalAlignment="Center" IsChecked="{Binding ReplayLoop}"
                           IsEnabled="{Binding IsReplaying, Converter={StaticResource Not}}" />
+                <Separator />
+                <Button Content="DBC…" Padding="8,2" Command="{Binding LoadDbcFileCommand}"
+                        ToolTip="Load a DBC file to decode signals; load the same file again after editing it" />
+                <TextBlock Style="{StaticResource Label}" Text="{Binding DbcText}" AutomationProperties.Name="DBC files" />
+                <Button Content="✕" Padding="6,2" Command="{Binding UnloadDbcCommand}" ToolTip="Unload all DBC files" />
             </ToolBar>
         </ToolBarTray>
 
@@ -123,10 +129,12 @@
                             <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
                             <DataGridTextColumn Header="Dir" Binding="{Binding Direction}" Width="36" />
                             <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="120" />
                             <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="110" />
                             <DataGridTextColumn Header="DLC" Binding="{Binding Dlc}" Width="40" />
                             <DataGridTextColumn Header="Len" Binding="{Binding Length}" Width="40" />
-                            <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="*" />
+                            <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="300" />
+                            <DataGridTextColumn Header="Signals" Binding="{Binding Signals}" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </TabItem>
@@ -141,6 +149,7 @@
                             <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
                             <DataGridTextColumn Header="Dir" Binding="{Binding Direction}" Width="36" />
                             <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
+                            <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="120" />
                             <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="110" />
                             <DataGridTextColumn Header="Count" Binding="{Binding Count, StringFormat={}{0:N0}}" Width="80" />
                             <DataGridTextColumn Header="Cycle ms" Binding="{Binding Cycle}" Width="70" />
@@ -150,9 +159,51 @@
                             <DataGridTextColumn Header="Last (s)" Binding="{Binding LastTime}" Width="100" />
                             <DataGridTextColumn Header="Changed (s)" Binding="{Binding DataChanged}" Width="100" />
                             <DataGridTextColumn Header="DLC" Binding="{Binding Dlc}" Width="40" />
-                            <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="*" />
+                            <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="240" />
+                            <DataGridTextColumn Header="Signals" Binding="{Binding Signals}" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>
+                </TabItem>
+                <TabItem Header="Signals">
+                    <DataGrid x:Name="SignalGrid" ItemsSource="{Binding SignalRows}"
+                              AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                              HeadersVisibility="Column" GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
+                              EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" FontSize="12">
+                        <DataGrid.Columns>
+                            <DataGridTemplateColumn Header="Plot" Width="40" SortMemberPath="Plot">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding Plot, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center"
+                                                  AutomationProperties.Name="{Binding Name, StringFormat=Plot {0}}" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Message" Binding="{Binding MessageName}" Width="140" IsReadOnly="True" />
+                            <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" IsReadOnly="True" FontFamily="Consolas" />
+                            <DataGridTextColumn Header="Signal" Binding="{Binding Name}" Width="170" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="100" IsReadOnly="True" FontFamily="Consolas" />
+                            <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="60" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="110" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Raw" Binding="{Binding Raw}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
+                            <DataGridTextColumn Header="Updated (s)" Binding="{Binding Updated}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
+                            <DataGridTextColumn Header="Range" Binding="{Binding Range}" Width="130" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Comment" Binding="{Binding Comment}" Width="*" IsReadOnly="True" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </TabItem>
+                <TabItem x:Name="PlotTab" Header="Plot">
+                    <DockPanel>
+                        <ToolBar DockPanel.Dock="Top">
+                            <TextBlock Style="{StaticResource Label}" Text="Show" />
+                            <ComboBox Width="70" ItemsSource="{Binding PlotWindows}" SelectedItem="{Binding PlotWindow}"
+                                      AutomationProperties.Name="Plot window" />
+                            <Button Content="Clear plot" Padding="8,2" Command="{Binding ClearPlotCommand}" />
+                            <TextBlock Style="{StaticResource Label}" Foreground="Gray"
+                                       Text="Tick Plot on the Signals tab to add a signal · hover for values · Pause freezes the view" />
+                        </ToolBar>
+                        <signals:SignalPlot x:Name="Plot" Signals="{Binding PlottedSignals}" WindowSeconds="{Binding PlotWindow.Seconds}"
+                                            EndNs="{Binding PlotEndNs}" TimeBaseNs="{Binding TimeBaseNs}" />
+                    </DockPanel>
                 </TabItem>
             </TabControl>
 
@@ -178,7 +229,41 @@
                              Text="{Binding SequenceRepeat, UpdateSourceTrigger=PropertyChanged}"
                              ToolTip="How many times the sequence runs; 0 = until stopped" />
                     <TextBlock Style="{StaticResource Label}" Foreground="Gray" Text="(0 = until stopped)" />
+                    <Separator />
+                    <ComboBox Width="170" ItemsSource="{Binding DbcMessages}" SelectedItem="{Binding SelectedDbcMessage}"
+                              DisplayMemberPath="Name" AutomationProperties.Name="DBC message" />
+                    <Button Content="Add from DBC" Padding="8,2" Command="{Binding AddFromDbcCommand}"
+                            ToolTip="Add a row for this DBC message; edit its signals on the right" />
                 </ToolBar>
+                <DockPanel DockPanel.Dock="Right" Width="470" Margin="4,0,0,0"
+                           Visibility="{Binding HasSignalEdits, Converter={StaticResource BoolToVisibility}}">
+                    <TextBlock DockPanel.Dock="Top" Margin="2,2,0,2" FontWeight="SemiBold" Text="{Binding SignalEditTitle}" />
+                    <DataGrid x:Name="SignalEditGrid" ItemsSource="{Binding SignalEdits}" AutoGenerateColumns="False"
+                              CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
+                              HeadersVisibility="Column" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#FFEAEAEA"
+                              SelectionMode="Single" FontSize="12">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Signal" Binding="{Binding Name}" Width="130" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="80">
+                                <DataGridTextColumn.ElementStyle>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="FontWeight" Value="SemiBold" />
+                                    </Style>
+                                </DataGridTextColumn.ElementStyle>
+                            </DataGridTextColumn>
+                            <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="45" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Raw" Binding="{Binding Raw}" Width="90" IsReadOnly="True" />
+                            <DataGridTextColumn Header="Range / choices" Width="*" IsReadOnly="True">
+                                <DataGridTextColumn.Binding>
+                                    <MultiBinding StringFormat="{}{0}  {1}">
+                                        <Binding Path="Range" />
+                                        <Binding Path="Choices" />
+                                    </MultiBinding>
+                                </DataGridTextColumn.Binding>
+                            </DataGridTextColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </DockPanel>
                 <DataGrid x:Name="TransmitGrid" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
                           AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
                           HeadersVisibility="Column" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#FFEAEAEA"

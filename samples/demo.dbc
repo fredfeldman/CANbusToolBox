@@ -1,0 +1,111 @@
+VERSION "CANbus Tool Box demo 1.0"
+
+
+NS_ :
+	NS_DESC_
+	CM_
+	BA_DEF_
+	BA_
+	VAL_
+	BA_DEF_DEF_
+	SIG_VALTYPE_
+	SG_MUL_VAL_
+
+BS_:
+
+BU_: DemoEcu Dashboard
+
+
+BO_ 192 EngineData: 8 DemoEcu
+ SG_ EngineSpeed : 0|16@1+ (0.25,0) [0|16383.75] "rpm" Dashboard
+ SG_ CoolantTemp : 16|8@1+ (1,-40) [-40|215] "degC" Dashboard
+ SG_ Throttle : 24|8@1+ (1,0) [0|100] "%" Dashboard
+ SG_ AliveCounter : 48|4@1+ (1,0) [0|15] "" Dashboard
+ SG_ Checksum : 56|8@1+ (1,0) [0|255] "" Dashboard
+
+BO_ 416 VehicleSpeed: 6 DemoEcu
+ SG_ Speed : 0|16@1+ (0.01,0) [0|655.35] "km/h" Dashboard
+ SG_ Gear : 16|8@1+ (1,0) [0|3] "" Dashboard
+ SG_ Counter : 40|8@1+ (1,0) [0|255] "" Dashboard
+
+BO_ 1000 Status: 4 DemoEcu
+ SG_ State : 0|8@1+ (1,0) [0|2] "" Dashboard
+ SG_ Counter : 8|8@1+ (1,0) [0|255] "" Dashboard
+ SG_ Uptime : 23|16@0+ (1,0) [0|65535] "s" Dashboard
+
+BO_ 784 MultiplexedInfo: 8 DemoEcu
+ SG_ Page M : 0|8@1+ (1,0) [0|2] "" Dashboard
+ SG_ BatteryVoltage m0 : 8|16@1+ (0.01,0) [0|655.35] "V" Dashboard
+ SG_ AmbientTemp m1 : 8|8@1+ (1,-40) [-40|215] "degC" Dashboard
+ SG_ Odometer m2 : 8|24@1+ (1,0) [0|16777215] "km" Dashboard
+
+BO_ 2566844926 CCVS: 8 DemoEcu
+ SG_ WheelBasedVehicleSpeed : 8|16@1+ (0.00390625,0) [0|250.996] "km/h" Dashboard
+
+BO_ 512 FdSensors: 64 DemoEcu
+ SG_ Sensor0 : 0|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor1 : 16|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor2 : 32|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor3 : 48|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor4 : 64|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor5 : 80|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor6 : 96|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor7 : 112|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor8 : 128|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor9 : 144|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor10 : 160|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor11 : 176|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor12 : 192|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor13 : 208|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor14 : 224|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor15 : 240|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor16 : 256|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor17 : 272|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor18 : 288|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor19 : 304|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor20 : 320|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor21 : 336|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor22 : 352|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor23 : 368|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor24 : 384|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor25 : 400|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor26 : 416|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor27 : 432|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor28 : 448|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor29 : 464|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor30 : 480|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ Sensor31 : 496|16@1- (0.001,0) [-32.768|32.767] "V" Dashboard
+ SG_ FdCounter : 504|8@1+ (1,0) [0|255] "" Dashboard
+
+
+
+CM_ "Matches the traffic of the Virtual: demo traffic device in CANbus Tool Box.";
+CM_ BU_ DemoEcu "The pretend ECU of the demo device.";
+CM_ BO_ 192 "Engine values, every 10 ms.";
+CM_ SG_ 192 Checksum "Sum of bytes 0-6, inverted.";
+CM_ BO_ 784 "Byte 0 picks the page; each page carries a different value.";
+CM_ BO_ 2566844926 "Cruise control / vehicle speed, PGN 65265. Matched by PGN whatever the source address.";
+BA_DEF_  "BusType" STRING ;
+BA_DEF_  "ProtocolType" STRING ;
+BA_DEF_ BO_  "GenMsgCycleTime" INT 0 65535;
+BA_DEF_ BO_  "VFrameFormat" ENUM  "StandardCAN","ExtendedCAN","reserved","J1939PG","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","reserved","StandardCAN_FD","ExtendedCAN_FD";
+BA_DEF_ BO_  "CANFD_BRS" ENUM  "0","1";
+BA_DEF_ SG_  "GenSigStartValue" FLOAT -3.4E+038 3.4E+038;
+BA_DEF_DEF_  "BusType" "CAN FD";
+BA_DEF_DEF_  "ProtocolType" "";
+BA_DEF_DEF_  "GenMsgCycleTime" 0;
+BA_DEF_DEF_  "VFrameFormat" "StandardCAN";
+BA_DEF_DEF_  "CANFD_BRS" "1";
+BA_DEF_DEF_  "GenSigStartValue" 0;
+BA_ "GenMsgCycleTime" BO_ 192 10;
+BA_ "GenMsgCycleTime" BO_ 416 20;
+BA_ "GenMsgCycleTime" BO_ 1000 500;
+BA_ "GenMsgCycleTime" BO_ 784 100;
+BA_ "GenMsgCycleTime" BO_ 2566844926 100;
+BA_ "GenMsgCycleTime" BO_ 512 50;
+BA_ "VFrameFormat" BO_ 2566844926 3;
+BA_ "VFrameFormat" BO_ 512 14;
+BA_ "GenSigStartValue" SG_ 192 CoolantTemp 130;
+VAL_ 416 Gear 0 "Park" 1 "Reverse" 2 "Neutral" 3 "Drive" ;
+VAL_ 1000 State 0 "Off" 1 "Running" 2 "Fault" ;
+VAL_ 784 Page 0 "Battery" 1 "Ambient" 2 "Odometer" ;

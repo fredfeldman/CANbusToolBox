@@ -1,17 +1,23 @@
 using System.Globalization;
 using CanToolBox.Core;
+using CanToolBox.Dbc;
 
 namespace CanToolBox.App.Trace;
 
-/// <summary>One line of the trace grid. Text is formatted once, when the row is made.</summary>
+/// <summary>One line of the trace grid. Text is formatted once, when the row is made; decoded signals only when shown.</summary>
 public sealed class TraceRow
 {
     /// <summary>Bytes shown in the Data column; longer payloads (FD, XL) end in "…".</summary>
     public const int MaxDataBytesShown = 64;
 
-    public TraceRow(CanFrame frame, long timeBaseNs)
+    private readonly DbcMessage? _message;
+    private string? _signals;
+
+    public TraceRow(CanFrame frame, long timeBaseNs, DbcMessage? message = null)
     {
         Frame = frame;
+        _message = message;
+        Name = message?.Name ?? string.Empty;
         Time = ((frame.TimestampNs - timeBaseNs) / 1e9).ToString("0.000000", CultureInfo.InvariantCulture);
         Channel = frame.Channel.ToString(CultureInfo.InvariantCulture);
         Direction = frame.Direction == FrameDirection.Rx ? "Rx" : "Tx";
@@ -50,4 +56,16 @@ public sealed class TraceRow
     public string Dlc { get; }
     public string Length { get; }
     public string Data { get; }
+
+    /// <summary>The DBC message name, if a loaded DBC knows this frame.</summary>
+    public string Name { get; }
+
+    /// <summary>The decoded signals as one line; worked out the first time the grid shows the row.</summary>
+    public string Signals => _signals ??= Decode(_message, Frame);
+
+    public static string Decode(DbcMessage? message, CanFrame frame)
+    {
+        if (message is null || frame.IsRemote) return string.Empty;
+        return string.Join("   ", message.Decode(frame.Data.Span).Select(d => $"{d.Signal.Name}={d.Text}"));
+    }
 }

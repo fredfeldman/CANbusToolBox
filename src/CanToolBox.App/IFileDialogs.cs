@@ -8,4 +8,7 @@ public interface IFileDialogs
 
     /// <returns>The path to save to, or null when cancelled. The extension picks the format.</returns>
     string? PickLogToSave(string title, string suggestedName);
+
+    /// <returns>The chosen DBC file, or null when cancelled.</returns>
+    string? PickDbcToOpen();
 }

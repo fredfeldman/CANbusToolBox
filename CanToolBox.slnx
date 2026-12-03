@@ -8,6 +8,7 @@
     <Project Path="src/CanToolBox.Adapters.Virtual/CanToolBox.Adapters.Virtual.csproj" />
     <Project Path="src/CanToolBox.App/CanToolBox.App.csproj" />
     <Project Path="src/CanToolBox.Core/CanToolBox.Core.csproj" />
+    <Project Path="src/CanToolBox.Dbc/CanToolBox.Dbc.csproj" />
     <Project Path="src/CanToolBox.Logging/CanToolBox.Logging.csproj" />
   </Folder>
   <Folder Name="/tests/">

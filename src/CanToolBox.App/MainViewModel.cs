@@ -1,6 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Windows.Media;
 using System.Windows.Threading;
 using CanToolBox.Adapters.GsUsb;
 using CanToolBox.Adapters.Kvaser;
@@ -9,9 +10,11 @@ using CanToolBox.Adapters.Slcan;
 using CanToolBox.Adapters.Vector;
 using CanToolBox.Adapters.Virtual;
 using CanToolBox.App.Monitor;
+using CanToolBox.App.Signals;
 using CanToolBox.App.Trace;
 using CanToolBox.App.Transmit;
 using CanToolBox.Core;
+using CanToolBox.Dbc;
 using CanToolBox.Logging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
@@ -20,6 +23,12 @@ namespace CanToolBox.App;
 
 /// <summary>A replay speed in the speed list; 0 means as fast as possible.</summary>
 public sealed record SpeedChoice(string Label, double Speed)
+{
+    public override string ToString() => Label;
+}
+
+/// <summary>A time span the plot shows; 0 shows everything kept.</summary>
+public sealed record PlotWindowChoice(string Label, double Seconds)
 {
     public override string ToString() => Label;
 }
@@ -36,6 +45,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private static readonly int[] AnyNominalBitrates = [10_000, 20_000, 33_333, 50_000, 83_333, 100_000, 125_000, 250_000, 500_000, 800_000, 1_000_000];
     private static readonly int[] AnyDataBitrates = [1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000];
 
+    /// <summary>Frames decoded into the signal history per UI tick at most.</summary>
+    private const int MaxHistoryFramesPerTick = 50_000;
+
+    private static readonly Brush[] PlotColors =
+    [
+        Frozen(0x1F, 0x77, 0xB4), Frozen(0xD6, 0x27, 0x28), Frozen(0x2C, 0xA0, 0x2C), Frozen(0xFF, 0x7F, 0x0E), Frozen(0x94, 0x67, 0xBD),
+        Frozen(0x8C, 0x56, 0x4B), Frozen(0xE3, 0x77, 0xC2), Frozen(0x17, 0xBE, 0xCF), Frozen(0x7F, 0x7F, 0x7F), Frozen(0xBC, 0xBD, 0x22),
+    ];
+
     private readonly IFileDialogs _dialogs;
     private readonly IBusAdapter[] _adapters =
     [
@@ -50,6 +68,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _filterDelay;
     private readonly List<CanFrame> _scratch = new(MaxRowsPerTick);
+    private readonly DbcSet _dbc = new();
+    private readonly Dictionary<string, DbcDatabase> _dbcByPath = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SignalHistory _history;
+    private readonly Dictionary<DbcSignal, SignalRow> _signalRows = [];
+    private readonly List<CanFrame> _historyScratch = [];
+    private readonly AppSettings _settings = AppSettings.Load();
+    private long _historySequence;
+    private int _nextPlotColor;
 
     private IBusChannel? _channel;
     private BusConfig? _config;
@@ -78,8 +104,42 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _timer.Start();
         _filterDelay = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background, (_, _) => ApplyFilter(), Dispatcher.CurrentDispatcher);
         ReplaySpeed = ReplaySpeeds[1];
-        Transmit = new TransmitViewModel(() => _channel, text => StatusText = text);
+        PlotWindow = PlotWindows[1];
+        _history = new SignalHistory(_dbc);
+        _dbc.Changed += (_, _) => OnDbcChanged();
+        Transmit = new TransmitViewModel(() => _channel, text => StatusText = text, _dbc);
     }
+
+    /// <summary>The DBC files in use.</summary>
+    public DbcSet Dbc => _dbc;
+
+    /// <summary>Raised on every UI tick while not paused, so the plot can redraw.</summary>
+    public event EventHandler? PlotDataChanged;
+
+    /// <summary>Every decoded signal seen, for the Signals tab.</summary>
+    public ObservableCollection<SignalRow> SignalRows { get; } = [];
+
+    /// <summary>The signals ticked for plotting, in lane order.</summary>
+    public ObservableCollection<SignalRow> PlottedSignals { get; } = [];
+
+    public IReadOnlyList<PlotWindowChoice> PlotWindows { get; } =
+    [
+        new("5 s", 5), new("10 s", 10), new("30 s", 30), new("1 min", 60), new("5 min", 300), new("All", 0),
+    ];
+
+    [ObservableProperty]
+    public partial PlotWindowChoice PlotWindow { get; set; }
+
+    /// <summary>Right edge of the plot (host clock); 0 follows the newest sample.</summary>
+    [ObservableProperty]
+    public partial long PlotEndNs { get; set; }
+
+    /// <summary>Time shown as 0 s.</summary>
+    [ObservableProperty]
+    public partial long TimeBaseNs { get; set; }
+
+    [ObservableProperty]
+    public partial string DbcText { get; set; } = "No DBC";
 
     /// <summary>The transmit list at the bottom of the window.</summary>
     public TransmitViewModel Transmit { get; }
@@ -184,6 +244,93 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public async Task InitializeAsync()
     {
         await RefreshDevicesAsync();
+        foreach (string path in _settings.DbcFiles.ToList())
+        {
+            if (File.Exists(path)) await LoadDbcAsync(path, remember: false);
+        }
+    }
+
+    [RelayCommand]
+    private async Task LoadDbcFileAsync()
+    {
+        string? path = _dialogs.PickDbcToOpen();
+        if (path is not null) await LoadDbcAsync(path);
+    }
+
+    /// <summary>Loads a DBC file, or loads it again when it is already in use (after editing it, say).</summary>
+    public async Task LoadDbcAsync(string path, bool remember = true)
+    {
+        try
+        {
+            DbcDatabase db = await Task.Run(() => DbcParser.Load(path));
+            if (_dbcByPath.TryGetValue(path, out DbcDatabase? old)) _dbc.Replace(old, db);
+            else _dbc.Add(db);
+            _dbcByPath[path] = db;
+            if (remember && !_settings.DbcFiles.Contains(path, StringComparer.OrdinalIgnoreCase))
+            {
+                _settings.DbcFiles.Add(path);
+                _settings.Save();
+            }
+
+            StatusText = $"Loaded {Path.GetFileName(path)}: {db.Messages.Count} messages"
+                + (db.Warnings.Count > 0 ? $"; {db.Warnings.Count} lines skipped, first: {db.Warnings[0]}" : string.Empty);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbcParseException)
+        {
+            StatusText = $"Cannot load {Path.GetFileName(path)}: {ex.Message}";
+        }
+    }
+
+    private bool HasDbc() => !_dbc.IsEmpty;
+
+    [RelayCommand(CanExecute = nameof(HasDbc))]
+    private void UnloadDbc()
+    {
+        _dbcByPath.Clear();
+        _dbc.Clear();
+        _settings.DbcFiles.Clear();
+        _settings.Save();
+        StatusText = "DBC files unloaded";
+    }
+
+    private void OnDbcChanged()
+    {
+        _history.Forget();
+        _historySequence = 0; // decode what the trace already holds
+        _signalRows.Clear();
+        SignalRows.Clear();
+        PlottedSignals.Clear();
+        _nextPlotColor = 0;
+        int messages = _dbc.Databases.Sum(d => d.Messages.Count);
+        DbcText = _dbc.IsEmpty ? "No DBC" : $"{string.Join(", ", _dbc.Databases.Select(d => d.FileName))} ({messages} messages)";
+        UnloadDbcCommand.NotifyCanExecuteChanged();
+        RebuildRows();
+        MessageRows.Clear();
+        _messageRows.Clear();
+        _statsVersion = -1;
+        RefreshMessageRows();
+        Transmit.OnDbcChanged();
+    }
+
+    private void OnPlotToggled(SignalRow row)
+    {
+        if (row.Plot)
+        {
+            row.PlotBrush = PlotColors[_nextPlotColor++ % PlotColors.Length];
+            if (!PlottedSignals.Contains(row)) PlottedSignals.Add(row);
+        }
+        else
+        {
+            PlottedSignals.Remove(row);
+        }
+
+        PlotDataChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    [RelayCommand]
+    private void ClearPlot()
+    {
+        foreach (SignalRow row in PlottedSignals.ToList()) row.Plot = false;
     }
 
     [RelayCommand]
@@ -535,7 +682,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _trace.Clear();
         _stats.Clear();
         _counters.Reset();
+        _history.Clear();
         _readSequence = _trace.TotalCount;
+        _historySequence = _trace.TotalCount;
         _rateWindowStartCount = _trace.TotalCount;
         _statsVersion = -1;
         _traceFromFile = false;
@@ -551,7 +700,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _trace.CopySince(0, all, out _readSequence, out _);
         long timeBase = _timeBaseNs;
         FrameFilter filter = _filter;
-        List<TraceRow> rows = all.Where(filter.Matches).TakeLast(MaxRows).Select(f => new TraceRow(f, timeBase)).ToList();
+        List<TraceRow> rows = all.Where(filter.Matches).TakeLast(MaxRows).Select(f => new TraceRow(f, timeBase, _dbc.Find(f))).ToList();
         Rows.Clear();
         Rows.AddRange(rows);
         RowsAppended?.Invoke(this, EventArgs.Empty);
@@ -560,6 +709,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private void OnTick()
     {
         long now = HostClock.NowNs;
+        FeedHistory();
         if (!Paused)
         {
             AppendNewRows();
@@ -567,8 +717,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 _lastStatsRefreshNs = now;
                 RefreshMessageRows();
+                RefreshSignalRows();
                 Transmit.Refresh();
             }
+
+            TimeBaseNs = _timeBaseNs;
+            PlotEndNs = IsConnected && _channel is not LogPlaybackChannel { Finished: true } ? now : 0;
+            if (PlottedSignals.Count > 0) PlotDataChanged?.Invoke(this, EventArgs.Empty);
         }
 
         if (_channel is LogPlaybackChannel { Finished: true } playback && !_playbackFinishedShown)
@@ -602,8 +757,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         long timeBase = _timeBaseNs;
         FrameFilter filter = _filter;
         List<TraceRow> rows = filter.IsEmpty
-            ? _scratch.ConvertAll(f => new TraceRow(f, timeBase))
-            : _scratch.Where(filter.Matches).Select(f => new TraceRow(f, timeBase)).ToList();
+            ? _scratch.ConvertAll(f => new TraceRow(f, timeBase, _dbc.Find(f)))
+            : _scratch.Where(filter.Matches).Select(f => new TraceRow(f, timeBase, _dbc.Find(f))).ToList();
         if (rows.Count == 0) return;
         if (Rows.Count + rows.Count > MaxRows)
         {
@@ -634,7 +789,45 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 MessageRows.Insert(at, row);
             }
 
+            long before = row.Count;
             row.Update(s, timeBase);
+            if (row.Count != before && _dbc.Find(s.LastFrame) is { } message)
+            {
+                row.Name = message.Name;
+                row.Signals = TraceRow.Decode(message, s.LastFrame);
+            }
+        }
+    }
+
+    /// <summary>Decodes what the trace received since last time into the signal history.</summary>
+    private void FeedHistory()
+    {
+        if (_dbc.IsEmpty)
+        {
+            _historySequence = _trace.TotalCount;
+            return;
+        }
+
+        _historyScratch.Clear();
+        _trace.CopySince(_historySequence, _historyScratch, out _historySequence, out _, MaxHistoryFramesPerTick);
+        foreach (CanFrame frame in _historyScratch) _history.OnFrame(frame);
+    }
+
+    private void RefreshSignalRows()
+    {
+        long timeBase = _timeBaseNs;
+        foreach (SignalSeries series in _history.All())
+        {
+            if (!_signalRows.TryGetValue(series.Signal, out SignalRow? row))
+            {
+                row = new SignalRow(series, OnPlotToggled);
+                _signalRows.Add(series.Signal, row);
+                int at = 0;
+                while (at < SignalRows.Count && SignalRow.Compare(SignalRows[at], row) < 0) at++;
+                SignalRows.Insert(at, row);
+            }
+
+            row.Update(timeBase);
         }
     }
 
@@ -685,6 +878,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (c.XlEnabled) text += ", XL";
         if (c.ListenOnly) text += ", listen-only";
         return text;
+    }
+
+    private static SolidColorBrush Frozen(byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
     }
 
     private static void Refill(ObservableCollection<int> target, IEnumerable<int> values)

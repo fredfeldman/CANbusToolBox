@@ -22,6 +22,10 @@ public partial class MainWindow : Window, IFileDialogs
                 TraceGrid.ScrollIntoView(_viewModel.Rows[^1]);
             }
         };
+        _viewModel.PlotDataChanged += (_, _) =>
+        {
+            if (PlotTab.IsSelected) Plot.InvalidateVisual();
+        };
     }
 
     public string? PickLogToOpen(string title)
@@ -44,6 +48,19 @@ public partial class MainWindow : Window, IFileDialogs
             FileName = suggestedName,
             AddExtension = true,
             OverwritePrompt = true,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    public string? PickDbcToOpen()
+    {
+        string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");
+        var dialog = new OpenFileDialog
+        {
+            Title = "Load a DBC file",
+            Filter = "DBC files (*.dbc)|*.dbc|All files (*.*)|*.*",
+            CheckFileExists = true,
+            InitialDirectory = System.IO.Directory.Exists(samples) ? samples : string.Empty,
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }

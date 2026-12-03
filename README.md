@@ -51,6 +51,17 @@ Type into the Filter box; it applies to Trace and Per ID (the recording always g
 
 Terms of the same kind are alternatives; different kinds must all match. `fd classic 100-1FF !123 rx` shows received Classic and FD frames with IDs 100–1FF except 123.
 
+## DBC files
+
+**DBC…** loads a DBC file; load several and a frame is looked up in each in turn. The files are reloaded at the next start, and loading the same file again picks up your edits. **✕** unloads them all. `samples/demo.dbc` (also copied next to the app) describes the demo device's traffic.
+
+- **Trace** and **Per ID** show the message name and the decoded signals.
+- **Signals** lists every signal seen, with its value, raw value, value-table text and when it last changed. Tick **Plot** to draw it.
+- **Plot** draws the ticked signals one lane each, over the last 5 s to 5 min or everything kept (50,000 values per signal). Hover for the values at a moment; Pause freezes the view.
+- In the transmit list, pick a message and press **Add from DBC**, then type physical values (or value-table texts such as `Drive`) in the signal editor beside the list. The frame is encoded for you, and a cyclic row picks up the change on its next send.
+
+Supported: Intel and Motorola signals, signed and float signals, value tables, comments and attributes, simple and extended multiplexing, CAN FD messages, and J1939 messages, which are matched by PGN whatever the priority and source address.
+
 ## Transmit list
 
 The panel under the trace keeps a list of frames to send, written in the send box syntax below. The list is saved between sessions.
@@ -85,9 +96,11 @@ The PEAK, Kvaser, Vector and gs_usb adapters have not yet been tested with real 
 | `src/CanToolBox.Adapters.Pcan` | PEAK PCAN-Basic |
 | `src/CanToolBox.Adapters.Kvaser` | Kvaser CANlib |
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
+| `src/CanToolBox.Dbc` | DBC parser, signal decoding and encoding, signal history for plots |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `tests/CanToolBox.Tests` | xUnit tests |
+| `samples` | `demo.dbc` for the demo device |
 
 ## Send box syntax
 

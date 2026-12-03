@@ -28,6 +28,7 @@
     <ProjectReference Include="..\..\src\CanToolBox.Adapters.Kvaser\CanToolBox.Adapters.Kvaser.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Adapters.Vector\CanToolBox.Adapters.Vector.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
   </ItemGroup>
 
 </Project>

@@ -9,6 +9,11 @@
     <ProjectReference Include="..\CanToolBox.Adapters.Kvaser\CanToolBox.Adapters.Kvaser.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Vector\CanToolBox.Adapters.Vector.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
+    <ProjectReference Include="..\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\samples\demo.dbc" Link="samples\demo.dbc" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

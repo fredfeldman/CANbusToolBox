@@ -1,7 +1,10 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
 using CanToolBox.Core;
+using CanToolBox.Dbc;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -68,13 +71,18 @@ public sealed partial class TransmitViewModel : ObservableObject
     private readonly Func<IBusChannel?> _channel;
     private readonly Action<string> _report;
     private readonly string _storePath;
+    private readonly DbcSet _dbc;
     private PeriodicTransmitter? _periodic;
     private CancellationTokenSource? _sequence;
+    private TransmitItem? _watched;
+    private DbcMessage? _editMessage;
+    private bool _rebuildPosted;
 
-    public TransmitViewModel(Func<IBusChannel?> channel, Action<string> report, string? storePath = null)
+    public TransmitViewModel(Func<IBusChannel?> channel, Action<string> report, DbcSet dbc, string? storePath = null)
     {
         _channel = channel;
         _report = report;
+        _dbc = dbc;
         _storePath = storePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CANbusToolBox", "transmit.json");
         Load();
     }
@@ -104,6 +112,168 @@ public sealed partial class TransmitViewModel : ObservableObject
     /// <summary>How many times the sequence runs; 0 repeats until stopped.</summary>
     [ObservableProperty]
     public partial int SequenceRepeat { get; set; } = 1;
+
+    /// <summary>Messages of the loaded DBC files, for "Add from DBC".</summary>
+    public ObservableCollection<DbcMessage> DbcMessages { get; } = [];
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddFromDbcCommand))]
+    public partial DbcMessage? SelectedDbcMessage { get; set; }
+
+    /// <summary>The signals of the selected row's message, when a DBC knows it.</summary>
+    public ObservableCollection<SignalEditRow> SignalEdits { get; } = [];
+
+    [ObservableProperty]
+    public partial string SignalEditTitle { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial bool HasSignalEdits { get; set; }
+
+    public void OnDbcChanged()
+    {
+        DbcMessages.Clear();
+        foreach (DbcMessage m in _dbc.Messages.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)) DbcMessages.Add(m);
+        SelectedDbcMessage = DbcMessages.FirstOrDefault();
+        RebuildSignalEdits();
+    }
+
+    private bool HasDbcMessage() => SelectedDbcMessage is not null;
+
+    /// <summary>Adds a row for the chosen DBC message, with its signals at their start values.</summary>
+    [RelayCommand(CanExecute = nameof(HasDbcMessage))]
+    private void AddFromDbc()
+    {
+        DbcMessage m = SelectedDbcMessage!;
+        var item = new TransmitItem
+        {
+            FrameText = CandumpText.Format(m.ToFrame(m.Encode())),
+            CycleMs = m.CycleTimeMs ?? 100,
+            Comment = m.Name,
+        };
+        Items.Insert(SelectedItem is null ? Items.Count : Items.IndexOf(SelectedItem) + 1, item);
+        SelectedItem = item;
+    }
+
+    partial void OnSelectedItemChanged(TransmitItem? value)
+    {
+        if (_watched is not null) _watched.PropertyChanged -= OnWatchedItemChanged;
+        _watched = value;
+        if (_watched is not null) _watched.PropertyChanged += OnWatchedItemChanged;
+        RebuildSignalEdits();
+    }
+
+    private void OnWatchedItemChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName != nameof(TransmitItem.FrameText)) return;
+        if (!ShowSignalValues()) PostRebuild();
+    }
+
+    /// <summary>Lists the signals present in the selected row's frame.</summary>
+    private void RebuildSignalEdits()
+    {
+        SignalEdits.Clear();
+        _editMessage = null;
+        if (SelectedItem is { } item && CandumpText.TryParse(item.FrameText, out CanFrame? frame, out _) && _dbc.Find(frame) is { } m)
+        {
+            _editMessage = m;
+            byte[] data = Payload(m, frame);
+            foreach (DbcSignal s in m.Signals.Where(s => s.Fits(data.Length) && s.IsActive(data)))
+            {
+                var row = new SignalEditRow(s, ApplySignal);
+                row.Show(data);
+                SignalEdits.Add(row);
+            }
+
+            SignalEditTitle = $"{m.Name} ({(m.IsExtended ? m.Id.ToString("X8", CultureInfo.InvariantCulture) : m.Id.ToString("X3", CultureInfo.InvariantCulture))})";
+        }
+        else
+        {
+            SignalEditTitle = string.Empty;
+        }
+
+        HasSignalEdits = SignalEdits.Count > 0;
+    }
+
+    /// <summary>Updates the shown values in place. False when the frame now has another message or other signals.</summary>
+    private bool ShowSignalValues()
+    {
+        if (SelectedItem is not { } item || !CandumpText.TryParse(item.FrameText, out CanFrame? frame, out _)) return SignalEdits.Count == 0;
+        DbcMessage? m = _dbc.Find(frame);
+        if (m != _editMessage) return false;
+        if (m is null) return true;
+        byte[] data = Payload(m, frame);
+        List<DbcSignal> active = m.Signals.Where(s => s.Fits(data.Length) && s.IsActive(data)).ToList();
+        if (!active.SequenceEqual(SignalEdits.Select(r => r.Signal))) return false;
+        foreach (SignalEditRow row in SignalEdits) row.Show(data);
+        return true;
+    }
+
+    // The grid may still be committing the edit that changed the frame; rebuild its rows afterwards.
+    private void PostRebuild()
+    {
+        if (_rebuildPosted) return;
+        _rebuildPosted = true;
+        if (SynchronizationContext.Current is { } context)
+        {
+            context.Post(_ => { _rebuildPosted = false; RebuildSignalEdits(); }, null);
+        }
+        else
+        {
+            _rebuildPosted = false;
+            RebuildSignalEdits();
+        }
+    }
+
+    /// <summary>Sets one signal of the selected row's frame from what was typed: a number or a value-table text.</summary>
+    private void ApplySignal(SignalEditRow row, string text)
+    {
+        if (SelectedItem is not { } item || _editMessage is not { } m || !CandumpText.TryParse(item.FrameText, out CanFrame? frame, out _)) return;
+        DbcSignal s = row.Signal;
+        if (!TryReadValue(s, text, out double value))
+        {
+            string choices = s.ValueDescriptions.Count > 0 ? $" or one of: {string.Join(", ", s.ValueDescriptions.Values)}" : string.Empty;
+            item.Problem = $"{s.Name}: '{text}' is not a number{choices}";
+            row.Show(Payload(m, frame));
+            return;
+        }
+
+        item.Problem = s.Minimum < s.Maximum && (value < s.Minimum || value > s.Maximum)
+            ? string.Create(CultureInfo.InvariantCulture, $"{s.Name}: {value:G} is outside {s.Minimum:G}…{s.Maximum:G}")
+            : string.Empty;
+        byte[] data = m.Encode(new Dictionary<string, double> { [s.Name] = value }, Payload(m, frame));
+
+        // Keep the row's own ID and format: a J1939 row may use another source address than the DBC.
+        CanFrame updated = frame.Format == FrameFormat.Fd
+            ? CanFrame.Fd(frame.Id, Core.Dlc.IsValidFdLength(data.Length) ? data : CanFrame.PadFd(data), frame.IsExtended, frame.BitRateSwitch)
+            : CanFrame.Classic(frame.Id, data.AsMemory(0, Math.Min(data.Length, CanFrame.MaxClassicLength)), frame.IsExtended);
+        item.FrameText = CandumpText.Format(updated);
+    }
+
+    private static bool TryReadValue(DbcSignal s, string text, out double value)
+    {
+        text = text.Trim();
+        if (s.Unit.Length > 0 && text.EndsWith(s.Unit, StringComparison.OrdinalIgnoreCase)) text = text[..^s.Unit.Length].Trim();
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value)) return true;
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.CurrentCulture, out value)) return true;
+        foreach ((long raw, string description) in s.ValueDescriptions)
+        {
+            if (string.Equals(description, text, StringComparison.OrdinalIgnoreCase))
+            {
+                value = s.ToPhysical((ulong)raw & (s.Length >= 64 ? ulong.MaxValue : (1UL << s.Length) - 1));
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>The frame's payload, padded to the message size so every signal can be set.</summary>
+    private static byte[] Payload(DbcMessage m, CanFrame frame)
+    {
+        byte[] data = new byte[Math.Max(frame.Length, Math.Min(m.Size, frame.Format == FrameFormat.Fd ? CanFrame.MaxFdLength : CanFrame.MaxClassicLength))];
+        frame.Data.Span.CopyTo(data);
+        return data;
+    }
 
     /// <summary>Called when a channel opens or closes.</summary>
     public void OnChannelChanged()
@@ -336,5 +506,59 @@ public sealed partial class TransmitViewModel : ObservableObject
             // Losing the list is a nuisance, not a reason to stop the app from closing.
             System.Diagnostics.Debug.WriteLine($"Could not save the transmit list: {ex.Message}");
         }
+    }
+}
+
+/// <summary>One signal of the selected transmit row, edited as a physical value.</summary>
+public sealed partial class SignalEditRow : ObservableObject
+{
+    private readonly Action<SignalEditRow, string> _apply;
+    private bool _showing;
+
+    public SignalEditRow(DbcSignal signal, Action<SignalEditRow, string> apply)
+    {
+        Signal = signal;
+        _apply = apply;
+        Range = string.Create(CultureInfo.InvariantCulture, $"{signal.Minimum:G6} … {signal.Maximum:G6}");
+        Choices = string.Join(", ", signal.ValueDescriptions.OrderBy(kv => kv.Key).Select(kv => $"{kv.Key} {kv.Value}"));
+    }
+
+    public DbcSignal Signal { get; }
+
+    public string Name => Signal.Name;
+
+    public string Unit => Signal.Unit;
+
+    public string Range { get; }
+
+    /// <summary>Value-table entries, such as "0 Park, 1 Reverse".</summary>
+    public string Choices { get; }
+
+    /// <summary>The physical value; typing a number or a value-table text sets the signal.</summary>
+    [ObservableProperty]
+    public partial string Value { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string Raw { get; set; } = string.Empty;
+
+    public void Show(ReadOnlySpan<byte> data)
+    {
+        if (!Signal.TryGetRaw(data, out ulong raw)) return;
+        _showing = true;
+        try
+        {
+            Value = Signal.FormatValue(Signal.ToPhysical(raw));
+            string? description = Signal.Describe(raw);
+            Raw = "0x" + raw.ToString("X", CultureInfo.InvariantCulture) + (description is null ? string.Empty : $" ({description})");
+        }
+        finally
+        {
+            _showing = false;
+        }
+    }
+
+    partial void OnValueChanged(string value)
+    {
+        if (!_showing) _apply(this, value);
     }
 }
