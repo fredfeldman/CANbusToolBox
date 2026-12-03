@@ -105,6 +105,26 @@ Every(10, () =>
 
 A script ends when its code has run and it has no handlers or timers left, when it calls `Stop()`, when you stop it, or when it throws. A loop with no `await` in it cannot be stopped until the app closes.
 
+## Diagnostics
+
+The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to try it without a car: that device has a demo ECU that answers everything below.
+
+- **UDS over ISO-TP**: set the request and response IDs (7E0/7E8 by default; 29-bit and CAN FD if the channel has FD on). Then start a session, reset the ECU, unlock a security level, read one or more DIDs (`F190 F18C`), write a DID (hex bytes, or `"text"` in quotes), read and clear DTCs, start a routine and read its results, or send any request as hex bytes. **Tester present** keeps a session open by sending `3E 80` every 2 s. BS and STmin are what we ask the ECU for when it sends us long answers.
+- **OBD-II**: the VIN, supported PIDs, one PID or all of them decoded, stored/pending/permanent DTCs, clearing them, and the freeze frame. Requests go to 7DF and every ECU that answers on 7E8–7EF is listed.
+- **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1.
+
+Every request and response is in the log at the bottom right, with negative responses spelled out.
+
+Seed→key algorithms: the demo ECU's is first in the list. For a real ECU, build a .NET DLL that references `CanToolBox.Diagnostics` and has a public class implementing `ISeedKeyAlgorithm`, then put it in `Documents\CANbusToolBox\SeedKey` and restart the app:
+
+```csharp
+public sealed class MyEcuKey : CanToolBox.Diagnostics.ISeedKeyAlgorithm
+{
+    public string Name => "My ECU";
+    public byte[] ComputeKey(byte level, ReadOnlySpan<byte> seed) => /* your algorithm */ seed.ToArray();
+}
+```
+
 ## Supported hardware
 
 | Adapter | How it is found | Notes |
@@ -125,13 +145,14 @@ The PEAK, Kvaser, Vector and gs_usb adapters have not yet been tested with real 
 | Project | What it holds |
 |---|---|
 | `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text |
-| `src/CanToolBox.Adapters.Virtual` | In-process virtual buses and the demo traffic generator |
+| `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator and the demo ECU's bus node |
 | `src/CanToolBox.Adapters.Slcan` | SLCAN / Lawicel serial adapters (CANable, USBtin, …) |
 | `src/CanToolBox.Adapters.GsUsb` | candleLight / gs_usb over WinUSB |
 | `src/CanToolBox.Adapters.Pcan` | PEAK PCAN-Basic |
 | `src/CanToolBox.Adapters.Kvaser` | Kvaser CANlib |
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
 | `src/CanToolBox.Dbc` | DBC parser, signal decoding and encoding, signal history for plots |
+| `src/CanToolBox.Diagnostics` | ISO-TP, UDS client, OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |

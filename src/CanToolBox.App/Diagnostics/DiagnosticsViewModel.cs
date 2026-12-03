@@ -1,0 +1,623 @@
+using System.Collections.Concurrent;
+using System.Collections.ObjectModel;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using CanToolBox.Core;
+using CanToolBox.Diagnostics;
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+
+namespace CanToolBox.App.Diagnostics;
+
+/// <summary>One line of the diagnostics log: a request, a response or a note.</summary>
+public sealed record DiagLogLine(string Time, string Direction, string Text, bool IsError);
+
+/// <summary>One row of the results table.</summary>
+public sealed record DiagResult(string Item, string Value);
+
+/// <summary>A J1939 node seen on the bus: its claimed NAME and its latest DM1.</summary>
+public sealed partial class J1939NodeRow(byte address) : ObservableObject
+{
+    public byte Address { get; } = address;
+
+    public string AddressText => $"{Address} (0x{Address:X2})";
+
+    [ObservableProperty]
+    public partial string NameText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string Dm1Text { get; set; } = string.Empty;
+}
+
+/// <summary>The Diagnostics tab: UDS, OBD-II and J1939 requests with a results table and a log.</summary>
+public sealed partial class DiagnosticsViewModel : ObservableObject
+{
+    private const int MaxLogLines = 3_000;
+
+    private readonly Func<IBusChannel?> _channel;
+    private readonly FrameDispatcher _dispatcher;
+    private readonly Action<string> _report;
+    private readonly ConcurrentQueue<DiagLogLine> _pendingLog = new();
+    private readonly ConcurrentQueue<Action> _pendingUi = new();
+    private IBusChannel? _attached;
+    private J1939Node? _j1939;
+    private CancellationTokenSource? _operation;
+    private DateTime _lastTesterPresent;
+
+    public DiagnosticsViewModel(Func<IBusChannel?> channel, FrameDispatcher dispatcher, Action<string> report)
+    {
+        _channel = channel;
+        _dispatcher = dispatcher;
+        _report = report;
+        var problems = new List<string>();
+        Algorithms = SeedKeyAlgorithms.Load(SeedKeyAlgorithms.DefaultFolder, problems);
+        SelectedAlgorithm = Algorithms[0];
+        foreach (string p in problems) Log("!", "Seed-key plug-in " + p, true);
+    }
+
+    public ObservableCollection<DiagLogLine> LogLines { get; } = [];
+
+    public ObservableCollection<DiagResult> Results { get; } = [];
+
+    public ObservableCollection<J1939NodeRow> J1939Nodes { get; } = [];
+
+    public IReadOnlyList<ISeedKeyAlgorithm> Algorithms { get; }
+
+    public IReadOnlyList<string> Sessions { get; } = ["1 Default", "2 Programming", "3 Extended"];
+
+    public IReadOnlyList<string> ObdDtcKinds { get; } = ["03 Stored", "07 Pending", "0A Permanent"];
+
+    public string SeedKeyFolder => SeedKeyAlgorithms.DefaultFolder;
+
+    [ObservableProperty]
+    public partial bool IsConnected { get; set; }
+
+    [ObservableProperty]
+    public partial bool IsBusy { get; set; }
+
+    // ISO-TP addressing.
+    [ObservableProperty]
+    public partial string RequestIdText { get; set; } = "7E0";
+
+    [ObservableProperty]
+    public partial string ResponseIdText { get; set; } = "7E8";
+
+    [ObservableProperty]
+    public partial bool Extended { get; set; }
+
+    [ObservableProperty]
+    public partial bool UseFd { get; set; }
+
+    [ObservableProperty]
+    public partial string BlockSizeText { get; set; } = "0";
+
+    [ObservableProperty]
+    public partial string SeparationTimeText { get; set; } = "0";
+
+    [ObservableProperty]
+    public partial bool Padding { get; set; } = true;
+
+    // UDS.
+    [ObservableProperty]
+    public partial string SelectedSession { get; set; } = "3 Extended";
+
+    [ObservableProperty]
+    public partial bool KeepAlive { get; set; }
+
+    [ObservableProperty]
+    public partial string SecurityLevelText { get; set; } = "1";
+
+    [ObservableProperty]
+    public partial ISeedKeyAlgorithm? SelectedAlgorithm { get; set; }
+
+    [ObservableProperty]
+    public partial string DidText { get; set; } = "F190";
+
+    [ObservableProperty]
+    public partial string WriteDataText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string RoutineText { get; set; } = "0202";
+
+    [ObservableProperty]
+    public partial string RawRequestText { get; set; } = "22 F1 90";
+
+    // OBD-II.
+    [ObservableProperty]
+    public partial string SelectedObdDtcKind { get; set; } = "03 Stored";
+
+    [ObservableProperty]
+    public partial string PidText { get; set; } = "0C";
+
+    // J1939.
+    [ObservableProperty]
+    public partial string SourceAddressText { get; set; } = "F9";
+
+    [ObservableProperty]
+    public partial string J1939DestinationText { get; set; } = "FF";
+
+    /// <summary>Follows the connection, keeps the session alive and moves log lines onto the screen; call from the UI timer.</summary>
+    public void Refresh()
+    {
+        IBusChannel? channel = _channel();
+        if (!ReferenceEquals(channel, _attached)) Reattach(channel);
+        IsConnected = channel is not null;
+
+        if (KeepAlive && channel is not null && DateTime.UtcNow - _lastTesterPresent > TimeSpan.FromSeconds(2))
+        {
+            _lastTesterPresent = DateTime.UtcNow;
+            _ = SendTesterPresentAsync(channel);
+        }
+
+        while (_pendingUi.TryDequeue(out Action? action)) action();
+        int added = 0;
+        while (added < 1_000 && _pendingLog.TryDequeue(out DiagLogLine? line))
+        {
+            LogLines.Add(line);
+            added++;
+        }
+
+        if (LogLines.Count > MaxLogLines)
+        {
+            for (int i = LogLines.Count - MaxLogLines; i > 0; i--) LogLines.RemoveAt(0);
+        }
+
+        if (added > 0) LinesAdded?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Log lines were added, so the view can scroll to the newest.</summary>
+    public event EventHandler? LinesAdded;
+
+    public void Shutdown()
+    {
+        _operation?.Cancel();
+        Reattach(null);
+    }
+
+    private bool CanRun() => IsConnected && !IsBusy;
+
+    partial void OnIsConnectedChanged(bool value) => NotifyAll();
+
+    partial void OnIsBusyChanged(bool value) => NotifyAll();
+
+    partial void OnSourceAddressTextChanged(string value) => Reattach(_attached);
+
+    private void NotifyAll()
+    {
+        foreach (IRelayCommand c in new IRelayCommand[]
+        {
+            StartSessionCommand, ResetCommand, UnlockCommand, ReadDidCommand, WriteDidCommand, ReadUdsDtcsCommand, ClearUdsDtcsCommand,
+            StartRoutineCommand, RoutineResultsCommand, SendRawCommand, ReadVinCommand, SupportedPidsCommand, ReadPidCommand,
+            ReadAllPidsCommand, ReadObdDtcsCommand, ClearObdDtcsCommand, FreezeFrameCommand, ClaimAddressCommand,
+            RequestAddressClaimsCommand, RequestDm1Command, RequestDm2Command, ClearDm2Command,
+        })
+        {
+            c.NotifyCanExecuteChanged();
+        }
+    }
+
+    // ---- UDS ----------------------------------------------------------------------------------
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task StartSession() => RunUds("Session", async (uds, ct) =>
+    {
+        byte session = byte.Parse(SelectedSession.AsSpan(0, 1), CultureInfo.InvariantCulture);
+        (TimeSpan P2, TimeSpan P2Star)? timing = await uds.StartSessionAsync(session, ct);
+        Result("Session", Uds.SessionName(session));
+        if (timing is { } t)
+        {
+            Result("P2", $"{t.P2.TotalMilliseconds:0} ms");
+            Result("P2*", $"{t.P2Star.TotalMilliseconds:0} ms");
+        }
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task Reset() => RunUds("ECU reset", async (uds, ct) =>
+    {
+        await uds.ResetAsync(1, ct);
+        Result("ECU reset", "done (hard reset)");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task Unlock() => RunUds("Security access", async (uds, ct) =>
+    {
+        if (SelectedAlgorithm is not { } algorithm) throw new InvalidOperationException("Pick a seed→key algorithm.");
+        byte level = ParseByte(SecurityLevelText, "security level", hex: false);
+        byte[] seed = await uds.RequestSeedAsync(level, ct);
+        Result("Seed", UdsClient.Hex(seed));
+        if (seed.All(b => b == 0))
+        {
+            Result("Level " + level, "already unlocked");
+            return;
+        }
+
+        byte[] key = algorithm.ComputeKey(level, seed);
+        Result("Key", $"{UdsClient.Hex(key)} ({algorithm.Name})");
+        await uds.SendKeyAsync(level, key, ct);
+        Result("Level " + level, "unlocked");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ReadDid() => RunUds("Read DID", async (uds, ct) =>
+    {
+        foreach (ushort did in ParseDids(DidText))
+        {
+            try
+            {
+                byte[] data = await uds.ReadDataAsync(did, ct);
+                string name = Uds.DataIdentifierName(did) is { } n ? $"{did:X4} {n}" : $"{did:X4}";
+                Result(name, UdsClient.AsText(data) is { } text ? $"\"{text}\"  ({UdsClient.Hex(data)})" : $"{UdsClient.Hex(data)}  ({data.Length} bytes)");
+            }
+            catch (UdsNegativeResponseException ex)
+            {
+                Result($"{did:X4}", ex.Message);
+            }
+        }
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task WriteDid() => RunUds("Write DID", async (uds, ct) =>
+    {
+        ushort did = ParseDids(DidText).Single();
+        byte[] data = WriteDataText.StartsWith('"') ? Encoding.ASCII.GetBytes(WriteDataText.Trim('"')) : UdsClient.ParseHex(WriteDataText);
+        await uds.WriteDataAsync(did, data, ct);
+        Result($"{did:X4}", $"written: {UdsClient.Hex(data)}");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ReadUdsDtcs() => RunUds("Read DTCs", async (uds, ct) =>
+    {
+        (byte mask, IReadOnlyList<UdsDtc> dtcs) = await uds.ReadDtcsAsync(0xFF, ct);
+        Result("Availability mask", $"0x{mask:X2}");
+        if (dtcs.Count == 0) Result("DTCs", "none");
+        foreach (UdsDtc d in dtcs) Result(d.Name, $"status 0x{d.Status:X2}: {d.StatusText}");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ClearUdsDtcs() => RunUds("Clear DTCs", async (uds, ct) =>
+    {
+        await uds.ClearDtcsAsync(0xFFFFFF, ct);
+        Result("DTCs", "cleared");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task StartRoutine() => RunUds("Routine", async (uds, ct) =>
+    {
+        ushort id = ParseDids(RoutineText).Single();
+        byte[] status = await uds.RoutineAsync(1, id, null, ct);
+        Result($"Routine {id:X4}", "started" + (status.Length > 0 ? $", status {UdsClient.Hex(status)}" : string.Empty));
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task RoutineResults() => RunUds("Routine", async (uds, ct) =>
+    {
+        ushort id = ParseDids(RoutineText).Single();
+        byte[] status = await uds.RoutineAsync(3, id, null, ct);
+        Result($"Routine {id:X4}", "results: " + (status.Length > 0 ? UdsClient.Hex(status) : "(none)"));
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task SendRaw() => RunUds("Request", async (uds, ct) =>
+    {
+        byte[] request = UdsClient.ParseHex(RawRequestText);
+        if (request.Length == 0) throw new FormatException("Type the request as hex bytes, such as 22 F1 90.");
+        byte[] response = await uds.RequestAsync(request, cancellationToken: ct);
+        Result(Uds.ServiceName(request[0]), UdsClient.Hex(response));
+    });
+
+    // ---- OBD-II -------------------------------------------------------------------------------
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ReadVin() => RunObd("VIN", async (obd, ct) => Result("VIN", await obd.ReadVinAsync(ct) ?? "(no answer)"));
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task SupportedPids() => RunObd("Supported PIDs", async (obd, ct) =>
+    {
+        IReadOnlyDictionary<uint, IReadOnlyList<byte>> all = await obd.SupportedPidsAsync(ct);
+        if (all.Count == 0) Result("ECUs", "no answer");
+        foreach ((uint ecu, IReadOnlyList<byte> pids) in all)
+        {
+            Result($"ECU {ecu:X3}", string.Join(" ", pids.Select(p => p.ToString("X2", CultureInfo.InvariantCulture))));
+        }
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ReadPid() => RunObd("PID", async (obd, ct) =>
+    {
+        byte pid = ParseByte(PidText, "PID", hex: true);
+        IReadOnlyList<ObdValue> values = await obd.ReadPidAsync(pid, ct);
+        if (values.Count == 0) Result($"PID {pid:X2}", "no answer");
+        foreach (ObdValue v in values) Result($"{v.EcuId:X3} {v.Pid:X2} {v.Name}", v.Text);
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ReadAllPids() => RunObd("All PIDs", async (obd, ct) =>
+    {
+        IReadOnlyDictionary<uint, IReadOnlyList<byte>> all = await obd.SupportedPidsAsync(ct);
+        foreach (byte pid in all.Values.SelectMany(p => p).Distinct().Order())
+        {
+            foreach (ObdValue v in await obd.ReadPidAsync(pid, ct)) Result($"{v.EcuId:X3} {v.Pid:X2} {v.Name}", v.Text);
+        }
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ReadObdDtcs() => RunObd("OBD DTCs", async (obd, ct) =>
+    {
+        byte mode = byte.Parse(SelectedObdDtcKind.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+        IReadOnlyList<(uint EcuId, string Dtc)> dtcs = await obd.ReadDtcsAsync(mode, ct);
+        if (dtcs.Count == 0) Result(SelectedObdDtcKind, "none");
+        foreach ((uint ecu, string dtc) in dtcs) Result($"ECU {ecu:X3}", dtc);
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ClearObdDtcs() => RunObd("Clear OBD DTCs", async (obd, ct) =>
+    {
+        IReadOnlyList<uint> ecus = await obd.ClearDtcsAsync(ct);
+        Result("Cleared by", ecus.Count == 0 ? "no ECU answered" : string.Join(", ", ecus.Select(e => e.ToString("X3", CultureInfo.InvariantCulture))));
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task FreezeFrame() => RunObd("Freeze frame", async (obd, ct) =>
+    {
+        int found = 0;
+        foreach (byte pid in new byte[] { 0x02, 0x04, 0x05, 0x0C, 0x0D, 0x11 })
+        {
+            foreach (ObdValue v in await obd.ReadFreezeFrameAsync(pid, 0, ct))
+            {
+                string text = pid == 0x02 && v.Text.Length >= 5 ? "DTC " + Obd.FormatDtc(Convert.ToUInt16(v.Text.Replace(" ", string.Empty, StringComparison.Ordinal), 16)) : v.Text;
+                Result($"{v.EcuId:X3} {pid:X2} {(pid == 0x02 ? "Freeze frame DTC" : v.Name)}", text);
+                found++;
+            }
+        }
+
+        if (found == 0) Result("Freeze frame", "none stored");
+    });
+
+    // ---- J1939 --------------------------------------------------------------------------------
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ClaimAddress() => RunJ1939("Address claim", async (node, ct) =>
+    {
+        bool ok = await node.ClaimAddressAsync(ct);
+        Result("Address " + node.Address, ok ? "claimed" : "lost to a node with a lower NAME");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task RequestAddressClaims() => RunJ1939("Address claims", async (node, ct) =>
+    {
+        await node.RequestAddressClaimsAsync(J1939Node.Global, ct);
+        await Task.Delay(500, ct);
+        foreach ((byte address, J1939Name name) in node.Claims.OrderBy(kv => kv.Key)) Result($"Address {address}", name.ToString());
+        if (node.Claims.Count == 0) Result("Address claims", "none");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task RequestDm1() => RequestDm(J1939Dm.Dm1, "DM1 active");
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task RequestDm2() => RequestDm(J1939Dm.Dm2, "DM2 previously active");
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task ClearDm2() => RunJ1939("DM3", async (node, ct) =>
+    {
+        await node.RequestAsync(J1939Dm.Dm3, ParseByte(J1939DestinationText, "destination", hex: true), ct);
+        Result("DM3", "sent: clear previously active codes");
+    });
+
+    private Task RequestDm(uint pgn, string title) => RunJ1939(title, async (node, ct) =>
+    {
+        byte destination = ParseByte(J1939DestinationText, "destination", hex: true);
+        var answers = await node.RequestDiagnosticsAsync(pgn, destination, TimeSpan.FromSeconds(1.5), ct);
+        if (answers.Count == 0) Result(title, "no answer");
+        foreach ((byte source, J1939DiagnosticMessage m) in answers)
+        {
+            Result($"Node {source}", m.LampText);
+            foreach (J1939Dtc d in m.Dtcs) Result($"Node {source}", d.ToString());
+        }
+    });
+
+    // ---- plumbing -----------------------------------------------------------------------------
+
+    private IsoTpOptions TransportOptions() => new()
+    {
+        TxId = ParseId(RequestIdText, "request ID"),
+        RxId = ParseId(ResponseIdText, "response ID"),
+        Extended = Extended,
+        Fd = UseFd,
+        FrameLength = UseFd ? 64 : 8,
+        Padding = Padding ? (byte)0xCC : null,
+        BlockSize = ParseByte(BlockSizeText, "block size", hex: false),
+        SeparationTime = ParseByte(SeparationTimeText, "STmin", hex: false),
+    };
+
+    private Task RunUds(string title, Func<UdsClient, CancellationToken, Task> body) => Run(title, async (channel, ct) =>
+    {
+        using var transport = new IsoTpChannel(TransportOptions(), (f, c) => channel.SendAsync(f, c));
+        transport.Problem += (_, p) => Log("!", p, true);
+        var uds = new UdsClient(transport);
+        uds.Exchanged += (_, e) => LogExchange(e.Request, e.Response, e.Error, e.Duration);
+        _dispatcher.AddSink(transport);
+        try
+        {
+            await body(uds, ct);
+        }
+        finally
+        {
+            _dispatcher.RemoveSink(transport);
+        }
+    });
+
+    private Task RunObd(string title, Func<ObdClient, CancellationToken, Task> body) => Run(title, async (channel, ct) =>
+    {
+        using var obd = new ObdClient((f, c) => channel.SendAsync(f, c), new IsoTpOptions { TxId = 0x7E0, RxId = 0x7E8, Padding = Padding ? (byte)0xCC : null });
+        obd.Exchanged += (_, e) =>
+        {
+            Log("→", $"7DF  {UdsClient.Hex(e.Request)}", false);
+            if (e.Responses.Count == 0) Log("←", "no answer", false);
+            foreach (ObdResponse r in e.Responses) Log("←", $"{r.EcuId:X3}  {UdsClient.Hex(r.Data)}", false);
+        };
+        _dispatcher.AddSink(obd);
+        try
+        {
+            await body(obd, ct);
+        }
+        finally
+        {
+            _dispatcher.RemoveSink(obd);
+        }
+    });
+
+    private Task RunJ1939(string title, Func<J1939Node, CancellationToken, Task> body) => Run(title, async (_, ct) =>
+    {
+        J1939Node node = _j1939 ?? throw new InvalidOperationException("Not connected.");
+        await body(node, ct);
+    });
+
+    private async Task Run(string title, Func<IBusChannel, CancellationToken, Task> body)
+    {
+        if (_channel() is not { } channel) return;
+        Results.Clear();
+        IsBusy = true;
+        _operation = new CancellationTokenSource();
+        Log("·", title, false);
+        try
+        {
+            await Task.Run(() => body(channel, _operation.Token));
+            _report($"{title}: done");
+        }
+        catch (Exception ex) when (ex is UdsNegativeResponseException or TimeoutException or IsoTpException or FormatException or ArgumentException or InvalidOperationException or InvalidDataException or IOException or OperationCanceledException)
+        {
+            Result(title, ex.Message);
+            Log("!", ex.Message, true);
+            _report($"{title}: {ex.Message}");
+        }
+        finally
+        {
+            _operation.Dispose();
+            _operation = null;
+            IsBusy = false;
+            Refresh();
+        }
+    }
+
+    private async Task SendTesterPresentAsync(IBusChannel channel)
+    {
+        try
+        {
+            IsoTpOptions o = TransportOptions();
+            byte[] data = [0x02, 0x3E, 0x80];
+            if (o.Padding is byte p) data = [.. data, .. Enumerable.Repeat(p, 5)];
+            await channel.SendAsync(o.Fd ? CanFrame.Fd(o.TxId, CanFrame.PadFd(data), o.Extended) : CanFrame.Classic(o.TxId, data, o.Extended));
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidOperationException or IOException)
+        {
+            KeepAlive = false;
+            Log("!", "Tester present stopped: " + ex.Message, true);
+        }
+    }
+
+    private void Reattach(IBusChannel? channel)
+    {
+        if (_j1939 is not null)
+        {
+            _dispatcher.RemoveSink(_j1939);
+            _j1939.Dispose();
+            _j1939 = null;
+        }
+
+        _attached = channel;
+        if (channel is null) return;
+        byte address;
+        try
+        {
+            address = ParseByte(SourceAddressText, "source address", hex: true);
+        }
+        catch (FormatException)
+        {
+            return;
+        }
+
+        var node = new J1939Node((f, c) => channel.SendAsync(f, c), J1939Name.Build(0x1CA5, 0x7FF, function: 130, industryGroup: 0, arbitraryAddressCapable: false), address);
+        node.AddressClaimed += (_, e) => _pendingUi.Enqueue(() => NodeRow(e.Address).NameText = e.Name.ToString());
+        node.MessageReceived += (_, m) =>
+        {
+            if (m.Pgn != J1939Dm.Dm1 || m.Data.Length < 2) return;
+            J1939DiagnosticMessage dm1 = J1939Dm.Parse(m.Data);
+            string text = dm1.LampText + (dm1.Dtcs.Count == 0 ? ", no codes" : ": " + string.Join("; ", dm1.Dtcs));
+            _pendingUi.Enqueue(() => NodeRow(m.Source).Dm1Text = text);
+        };
+        node.Problem += (_, p) => Log("!", "J1939: " + p, true);
+        _j1939 = node;
+        _dispatcher.AddSink(node);
+    }
+
+    private J1939NodeRow NodeRow(byte address)
+    {
+        J1939NodeRow? row = J1939Nodes.FirstOrDefault(r => r.Address == address);
+        if (row is not null) return row;
+        row = new J1939NodeRow(address);
+        int at = 0;
+        while (at < J1939Nodes.Count && J1939Nodes[at].Address < address) at++;
+        J1939Nodes.Insert(at, row);
+        return row;
+    }
+
+    private void LogExchange(byte[] request, byte[]? response, string? error, TimeSpan duration)
+    {
+        Log("→", $"{UdsClient.Hex(request)}   {Uds.ServiceName(request[0])}", false);
+        if (response is [Uds.NegativeResponse, _, byte code, ..]) Log("←", $"{UdsClient.Hex(response)}   negative: {Uds.NegativeResponseName(code)}  ({duration.TotalMilliseconds:0} ms)", true);
+        else if (response is not null) Log("←", $"{UdsClient.Hex(response)}   ({duration.TotalMilliseconds:0} ms)", false);
+        else if (error is not null) Log("!", error, true);
+    }
+
+    private void Result(string item, string value) => _pendingUi.Enqueue(() => Results.Add(new DiagResult(item, value)));
+
+    private void Log(string direction, string text, bool isError) =>
+        _pendingLog.Enqueue(new DiagLogLine(DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture), direction, text, isError));
+
+    [RelayCommand]
+    private void ClearLog()
+    {
+        LogLines.Clear();
+        while (_pendingLog.TryDequeue(out _))
+        {
+        }
+    }
+
+    private static uint ParseId(string text, string what)
+    {
+        string t = text.Trim();
+        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) t = t[2..];
+        if (!uint.TryParse(t, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint id) || id > 0x1FFFFFFF) throw new FormatException($"The {what} '{text}' is not a hex CAN ID.");
+        return id;
+    }
+
+    private static byte ParseByte(string text, string what, bool hex)
+    {
+        string t = text.Trim();
+        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+        {
+            t = t[2..];
+            hex = true;
+        }
+
+        if (!byte.TryParse(t, hex ? NumberStyles.HexNumber : NumberStyles.Integer, CultureInfo.InvariantCulture, out byte b)) throw new FormatException($"The {what} '{text}' is not a number from 0 to {(hex ? "FF" : "255")}.");
+        return b;
+    }
+
+    /// <summary>"F190", "F190 F18C" or "F190,0x0100".</summary>
+    private static List<ushort> ParseDids(string text)
+    {
+        var dids = new List<ushort>();
+        foreach (string part in text.Split([' ', ',', ';'], StringSplitOptions.RemoveEmptyEntries))
+        {
+            string t = part.StartsWith("0x", StringComparison.OrdinalIgnoreCase) ? part[2..] : part;
+            if (!ushort.TryParse(t, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out ushort did)) throw new FormatException($"'{part}' is not a hex identifier such as F190.");
+            dids.Add(did);
+        }
+
+        if (dids.Count == 0) throw new FormatException("Type an identifier such as F190.");
+        return dids;
+    }
+}

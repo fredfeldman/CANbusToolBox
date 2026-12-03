@@ -308,6 +308,181 @@
                         </DockPanel>
                     </Grid>
                 </TabItem>
+                <TabItem Header="Diagnostics" DataContext="{Binding Diagnostics}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="470" MinWidth="300" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="Padding" Value="8,2" />
+                            </Style>
+                            <Style TargetType="TextBox">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="VerticalContentAlignment" Value="Center" />
+                                <Setter Property="FontFamily" Value="Consolas" />
+                            </Style>
+                            <Style TargetType="ComboBox">
+                                <Setter Property="Margin" Value="2" />
+                            </Style>
+                            <Style TargetType="CheckBox">
+                                <Setter Property="Margin" Value="6,2" />
+                                <Setter Property="VerticalAlignment" Value="Center" />
+                            </Style>
+                        </Grid.Resources>
+                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="4">
+                                <GroupBox Header="UDS over ISO-TP" Padding="4">
+                                    <StackPanel>
+                                        <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="Request ID" />
+                                            <TextBox Width="80" Text="{Binding RequestIdText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Request CAN ID" />
+                                            <TextBlock Style="{StaticResource Label}" Text="Response ID" />
+                                            <TextBox Width="80" Text="{Binding ResponseIdText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Response CAN ID" />
+                                            <CheckBox Content="29-bit" IsChecked="{Binding Extended}" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <CheckBox Content="CAN FD" IsChecked="{Binding UseFd}" AutomationProperties.Name="ISO-TP over CAN FD" />
+                                            <CheckBox Content="Pad frames" IsChecked="{Binding Padding}" />
+                                            <TextBlock Style="{StaticResource Label}" Text="BS" ToolTip="Block size asked for in our flow control; 0 = no limit" />
+                                            <TextBox Width="36" Text="{Binding BlockSizeText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Block size" />
+                                            <TextBlock Style="{StaticResource Label}" Text="STmin" ToolTip="Separation time asked for, ms (0–127)" />
+                                            <TextBox Width="36" Text="{Binding SeparationTimeText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="STmin" />
+                                        </WrapPanel>
+                                        <Separator Margin="0,4" />
+                                        <WrapPanel>
+                                            <ComboBox Width="120" ItemsSource="{Binding Sessions}" SelectedItem="{Binding SelectedSession}" AutomationProperties.Name="Session" />
+                                            <Button Content="Start session" Command="{Binding StartSessionCommand}" />
+                                            <Button Content="ECU reset" Command="{Binding ResetCommand}" />
+                                            <CheckBox Content="Tester present" IsChecked="{Binding KeepAlive}" ToolTip="Sends 3E 80 every 2 s to keep the session open" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="Level" />
+                                            <TextBox Width="30" Text="{Binding SecurityLevelText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Security level number" />
+                                            <ComboBox Width="235" ItemsSource="{Binding Algorithms}" SelectedItem="{Binding SelectedAlgorithm}" DisplayMemberPath="Name"
+                                                      AutomationProperties.Name="Seed-key algorithm" ToolTip="{Binding SeedKeyFolder, StringFormat='Plug-in DLLs are loaded from {0}'}" />
+                                            <Button Content="Unlock" Command="{Binding UnlockCommand}" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="DID" />
+                                            <TextBox Width="110" Text="{Binding DidText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Data identifiers" ToolTip="One or more, such as F190 F18C" />
+                                            <Button Content="Read DID" Command="{Binding ReadDidCommand}" />
+                                            <TextBox Width="120" Text="{Binding WriteDataText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Write data" ToolTip="Hex bytes, or &quot;text&quot; in quotes" />
+                                            <Button Content="Write DID" Command="{Binding WriteDidCommand}" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <Button Content="Read DTCs" Command="{Binding ReadUdsDtcsCommand}" />
+                                            <Button Content="Clear DTCs" Command="{Binding ClearUdsDtcsCommand}" />
+                                            <TextBlock Style="{StaticResource Label}" Text="Routine" />
+                                            <TextBox Width="50" Text="{Binding RoutineText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Routine identifier" />
+                                            <Button Content="Start" Command="{Binding StartRoutineCommand}" AutomationProperties.Name="Start routine" />
+                                            <Button Content="Results" Command="{Binding RoutineResultsCommand}" AutomationProperties.Name="Routine results" />
+                                        </WrapPanel>
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" Text="Raw" />
+                                            <Button DockPanel.Dock="Right" Content="Send request" Command="{Binding SendRawCommand}" />
+                                            <TextBox Text="{Binding RawRequestText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Raw request" />
+                                        </DockPanel>
+                                    </StackPanel>
+                                </GroupBox>
+                                <GroupBox Header="OBD-II (7DF → 7E8–7EF)" Padding="4" Margin="0,6,0,0">
+                                    <StackPanel>
+                                        <WrapPanel>
+                                            <Button Content="Read VIN" Command="{Binding ReadVinCommand}" />
+                                            <Button Content="Supported PIDs" Command="{Binding SupportedPidsCommand}" />
+                                            <Button Content="All PIDs" Command="{Binding ReadAllPidsCommand}" />
+                                            <TextBlock Style="{StaticResource Label}" Text="PID" />
+                                            <TextBox Width="36" Text="{Binding PidText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="PID number" />
+                                            <Button Content="Read PID" Command="{Binding ReadPidCommand}" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <ComboBox Width="120" ItemsSource="{Binding ObdDtcKinds}" SelectedItem="{Binding SelectedObdDtcKind}" AutomationProperties.Name="OBD DTC kind" />
+                                            <Button Content="Read OBD DTCs" Command="{Binding ReadObdDtcsCommand}" />
+                                            <Button Content="Clear OBD DTCs" Command="{Binding ClearObdDtcsCommand}" />
+                                            <Button Content="Freeze frame" Command="{Binding FreezeFrameCommand}" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </GroupBox>
+                                <GroupBox Header="J1939" Padding="4" Margin="0,6,0,0">
+                                    <StackPanel>
+                                        <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="Our address" />
+                                            <TextBox Width="36" Text="{Binding SourceAddressText, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="Source address" />
+                                            <Button Content="Claim address" Command="{Binding ClaimAddressCommand}" />
+                                            <Button Content="Request address claims" Command="{Binding RequestAddressClaimsCommand}" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="To" />
+                                            <TextBox Width="36" Text="{Binding J1939DestinationText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="J1939 destination" ToolTip="FF = every node" />
+                                            <Button Content="Request DM1" Command="{Binding RequestDm1Command}" />
+                                            <Button Content="Request DM2" Command="{Binding RequestDm2Command}" />
+                                            <Button Content="Clear DM2 (DM3)" Command="{Binding ClearDm2Command}" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </GroupBox>
+                                <TextBlock Margin="4,8" TextWrapping="Wrap" Foreground="Gray"
+                                           Text="The &quot;Virtual: demo traffic&quot; device has a demo ECU that answers all of these. Its seed-key algorithm is the first in the list." />
+                            </StackPanel>
+                        </ScrollViewer>
+                        <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <Grid Grid.Column="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="2*" />
+                                <RowDefinition Height="5" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="5" />
+                                <RowDefinition Height="2*" />
+                            </Grid.RowDefinitions>
+                            <DataGrid ItemsSource="{Binding Results}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                                      AutomationProperties.Name="Diagnostic results" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Item" Binding="{Binding Item}" Width="230" />
+                                    <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" />
+                            <DataGrid Grid.Row="2" ItemsSource="{Binding J1939Nodes}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                                      AutomationProperties.Name="J1939 nodes" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="J1939 node" Binding="{Binding AddressText}" Width="80" />
+                                    <DataGridTextColumn Header="Latest DM1" Binding="{Binding Dm1Text}" Width="*" />
+                                    <DataGridTextColumn Header="NAME" Binding="{Binding NameText}" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <GridSplitter Grid.Row="3" HorizontalAlignment="Stretch" />
+                            <DockPanel Grid.Row="4">
+                                <DockPanel DockPanel.Dock="Top">
+                                    <Button DockPanel.Dock="Right" Content="Clear log" Command="{Binding ClearLogCommand}" />
+                                    <TextBlock Style="{StaticResource Label}" Text="Requests and responses" />
+                                </DockPanel>
+                                <ListBox x:Name="DiagLog" ItemsSource="{Binding LogLines}" FontFamily="Consolas" AutomationProperties.Name="Diagnostics log">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Time}" Foreground="Gray" Margin="0,0,8,0" />
+                                                <TextBlock Text="{Binding Direction}" Width="16" />
+                                                <TextBlock Text="{Binding Text}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsError}" Value="True">
+                                                                    <Setter Property="Foreground" Value="Firebrick" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </DockPanel>
+                        </Grid>
+                    </Grid>
+                </TabItem>
             </TabControl>
 
             <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeBehavior="PreviousAndNext" Background="#FFE0E0E0" />

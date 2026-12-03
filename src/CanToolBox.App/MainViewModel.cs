@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Windows.Media;
@@ -10,6 +10,7 @@ using CanToolBox.Adapters.Slcan;
 using CanToolBox.Adapters.Vector;
 using CanToolBox.Adapters.Virtual;
 using CanToolBox.App.Monitor;
+using CanToolBox.App.Diagnostics;
 using CanToolBox.App.Scripts;
 using CanToolBox.App.Signals;
 using CanToolBox.App.Trace;
@@ -110,7 +111,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _dbc.Changed += (_, _) => OnDbcChanged();
         Transmit = new TransmitViewModel(() => _channel, text => StatusText = text, _dbc);
         Scripts = new ScriptsViewModel(() => _channel, _dbc, _dispatcher, text => StatusText = text);
+        Diagnostics = new DiagnosticsViewModel(() => _channel, _dispatcher, text => StatusText = text);
     }
+
+    /// <summary>The Diagnostics tab.</summary>
+    public DiagnosticsViewModel Diagnostics { get; }
 
     /// <summary>The Scripts tab.</summary>
     public ScriptsViewModel Scripts { get; }
@@ -658,6 +663,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _filterDelay.Stop();
         Transmit.Shutdown();
         Scripts.Shutdown();
+        Diagnostics.Shutdown();
         await CloseChannelAsync();
         if (_recorder is { } recorder)
         {
@@ -718,6 +724,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         long now = HostClock.NowNs;
         FeedHistory();
         Scripts.Refresh();
+        Diagnostics.Refresh();
         if (!Paused)
         {
             AppendNewRows();

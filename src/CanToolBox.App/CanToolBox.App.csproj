@@ -11,6 +11,7 @@
     <ProjectReference Include="..\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
     <ProjectReference Include="..\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
     <ProjectReference Include="..\CanToolBox.Scripting\CanToolBox.Scripting.csproj" />
+    <ProjectReference Include="..\CanToolBox.Diagnostics\CanToolBox.Diagnostics.csproj" />
   </ItemGroup>
 
   <ItemGroup>

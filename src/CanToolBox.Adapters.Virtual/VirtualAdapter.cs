@@ -1,4 +1,5 @@
 using CanToolBox.Core;
+using CanToolBox.Diagnostics;
 
 namespace CanToolBox.Adapters.Virtual;
 
@@ -44,6 +45,8 @@ public sealed class VirtualAdapter : IBusAdapter
         return ValueTask.FromResult(devices);
     }
 
+    private static readonly DeviceInfo DemoEcuDevice = new(AdapterId, "demo-diagnostics", "Demo diagnostic ECU", new AdapterCapabilities { SupportsFd = true });
+
     public ValueTask<IBusChannel> OpenAsync(DeviceInfo device, BusConfig config, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(device);
@@ -58,7 +61,9 @@ public sealed class VirtualAdapter : IBusAdapter
         {
             VirtualBus bus = new($"demo-{Guid.NewGuid():N}");
             var generator = new DemoTrafficGenerator(bus, config.FdEnabled, config.XlEnabled);
-            channel = new VirtualChannel(bus, device, config, generator);
+            var ecuNode = new VirtualChannel(bus, DemoEcuDevice, new BusConfig { FdEnabled = true, ReceiveOwnMessages = false });
+            var ecu = new DemoEcu(ecuNode);
+            channel = new VirtualChannel(bus, device, config, new Companions(ecu, generator));
         }
         else
         {
@@ -66,5 +71,13 @@ public sealed class VirtualAdapter : IBusAdapter
         }
 
         return ValueTask.FromResult(channel);
+    }
+
+    private sealed class Companions(params IAsyncDisposable[] parts) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            foreach (IAsyncDisposable part in parts) await part.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

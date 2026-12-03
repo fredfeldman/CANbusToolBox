@@ -58,6 +58,10 @@ public partial class MainWindow : Window, IFileDialogs
         {
             if (scripts.ConsoleLines.Count > 0) ConsoleList.ScrollIntoView(scripts.ConsoleLines[^1]);
         };
+        _viewModel.Diagnostics.LinesAdded += (_, _) =>
+        {
+            if (_viewModel.Diagnostics.LogLines.Count > 0) DiagLog.ScrollIntoView(_viewModel.Diagnostics.LogLines[^1]);
+        };
         ScriptEditor.InputBindings.Add(new KeyBinding(scripts.SaveCommand, Key.S, ModifierKeys.Control));
         ScriptEditor.InputBindings.Add(new KeyBinding(scripts.RunCommand, Key.F5, ModifierKeys.None));
         ScriptEditor.InputBindings.Add(new KeyBinding(scripts.StopCommand, Key.F5, ModifierKeys.Shift));
