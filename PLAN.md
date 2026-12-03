@@ -1,0 +1,103 @@
+# CANbus Tool Box — Plan
+
+Status: draft, 2026-12-03. Nothing is built yet.
+
+## Decisions so far
+
+| Topic | Decision |
+|---|---|
+| Stack | C# / .NET 10 (LTS), WPF desktop app on Windows |
+| Adapters | SLCAN/USB-serial, PEAK PCAN-USB, Kvaser, Vector, candleLight (gs_usb), SocketCAN |
+| First-version features | Live monitor + logging, DBC decoding, transmit/scripting, diagnostics (UDS/OBD-II) |
+| Bus types | Eventually every CAN version: Classic CAN 2.0A/B, CAN FD and CAN XL, plus the protocols that run on CAN (J1939, CANopen, ISO-TP) |
+
+Why WPF over WinUI: it is mature, has fast virtualized grids, and works well with high-rate plotting libraries such as ScottPlot. Its main gap compared with WinUI is styling, which matters little for a tool like this.
+
+## Architecture
+
+The design rule: **the core knows nothing about the UI or any vendor**. Every adapter plugs in behind one interface, and the app talks only to that interface.
+
+```
+CanToolBox.sln
+├─ src/
+│  ├─ CanToolBox.Core            Frame model, IBusAdapter, channels, timestamps, filters, bus statistics
+│  ├─ CanToolBox.Adapters.Virtual   Loopback and simulated bus (for tests and demos without hardware)
+│  ├─ CanToolBox.Adapters.Slcan     Lawicel/SLCAN over a serial port (CANable, USBtin, …)
+│  ├─ CanToolBox.Adapters.Pcan      PCAN-Basic API (P/Invoke)
+│  ├─ CanToolBox.Adapters.Kvaser    CANlib (P/Invoke)
+│  ├─ CanToolBox.Adapters.Vector    XL Driver Library (P/Invoke)
+│  ├─ CanToolBox.Adapters.GsUsb     candleLight/gs_usb firmware through WinUSB
+│  ├─ CanToolBox.Adapters.Network   socketcand / cannelloni bridges to Linux SocketCAN
+│  ├─ CanToolBox.Logging         Read/write ASC, BLF, TRC, CSV and candump .log (MF4 later)
+│  ├─ CanToolBox.Database        DBC parser and signal codec (ARXML/KCD/SYM later)
+│  ├─ CanToolBox.Transport       ISO-TP (ISO 15765-2, including FD) and J1939 TP/ETP
+│  ├─ CanToolBox.Diagnostics     UDS (ISO 14229), OBD-II (SAE J1979), J1939 DMs
+│  ├─ CanToolBox.Scripting       C# scripting through Roslyn, against a small scripting API
+│  └─ CanToolBox.App             WPF UI (MVVM, CommunityToolkit.Mvvm)
+└─ tests/                        xUnit; most tests run against the Virtual adapter
+```
+
+### Frame model (decide this once, before writing any adapter)
+
+Design the frame model for CAN XL now, even though XL arrives last, so that adding it later does not mean refactoring every adapter and log format.
+
+- `CanFrame`: channel, direction (Rx/Tx/TxEcho), hardware timestamp (ns) plus host timestamp, `FrameFormat` (Classic / FD / XL), ID (11-bit, 29-bit, or 11-bit priority for XL), flags (RTR, BRS, ESI, error frame), DLC with the real data length, and the payload as `ReadOnlyMemory<byte>`: 8 bytes for Classic, 64 for FD, up to 2048 for XL.
+- XL-only fields: SDT, VCID, acceptance field (AF), SEC.
+- Pool payload buffers. At 8 Mbit/s FD, a busy channel carries tens of thousands of frames a second.
+
+### Adapter interface
+
+- `IBusAdapter`: enumerate devices → open a channel with a `BusConfig` (nominal and data bit timing, sample points, listen-only, termination where supported) → `IAsyncEnumerable<CanFrame>` for receive, `TrySend` for transmit, error/state events (error-active, error-passive, bus-off, TEC/REC).
+- A capabilities object (FD? XL? hardware timestamps? listen-only? how many channels?) so the UI greys out what a device cannot do.
+- Bit timing: accept either a bitrate plus sample point or the raw segment values, and compute the segments per adapter clock.
+
+### Data flow and performance
+
+- Each adapter has a receive thread → a `System.Threading.Channels` queue → a dispatcher that fans out to the logger, the trace store, the DBC decoder and scripts.
+- The UI never sees individual frames. It takes snapshots at about 30 Hz. The trace is a ring buffer with a virtualized grid; the per-ID view is a dictionary of last frame, count and cycle time.
+- The logger writes on its own thread so a slow disk never drops frames.
+
+## Phases
+
+Each phase ends with something usable.
+
+**Phase 0 — Foundation** ✅ done 2026-12-03
+Solution skeleton, frame model, `IBusAdapter`, Virtual adapter, SLCAN adapter (the cheapest hardware, and easy to debug), a bare trace window. CI build and tests.
+
+What exists: `CanToolBox.Core` (CanFrame for Classic/FD/XL, DLC maths, candump text syntax, bit-timing calculator, BusConfig, IBusAdapter/IBusChannel, BusChannelBase, FrameDispatcher, TraceBuffer), `Adapters.Virtual` (shared in-process bus plus a demo ECU generating Classic, J1939, FD and XL traffic), `Adapters.Slcan` (Lawicel protocol with the CANable 2.0 FD extension), a WPF trace window with connect/send/pause/clear, and 77 xUnit tests including a fake SLCAN device. CI workflow in `.github/workflows/build.yml`.
+
+Still to check against hardware: SLCAN on a real CANable/USBtin (only tested against the fake device), and the FD `Yn` data-bitrate codes, which follow the CANable 2.0 firmware and may differ on other SLCAN FD firmwares.
+
+**Phase 1 — Monitor and logging**
+Trace view and per-ID view, ID/data filters, bus load and error counters, record and replay for ASC, BLF, TRC, CSV and candump. Replay into the Virtual adapter or out onto a real bus.
+
+**Phase 2 — Transmit and the vendor adapters**
+PCAN, Kvaser, Vector and gs_usb adapters. Transmit list, periodic messages, burst/sequence send. CAN FD through the whole path: UI, logs and adapters.
+
+**Phase 3 — DBC**
+DBC parser: multiplexed signals, value tables, FD frames, extended multiplexing, J1939 PGNs. Decoded-signal view, signal plots, signal-based transmit (edit physical values; the tool encodes the frame).
+
+**Phase 4 — Scripting**
+Roslyn C# scripts with `OnFrame`, timers, send, and DBC-aware signal access. A script console and a script library.
+
+**Phase 5 — Diagnostics**
+ISO-TP (flow control, FD frames, configurable STmin/BS), a UDS client (sessions, security access with plug-in seed→key, read/write DID, read DTCs, routine control, flashing later), OBD-II (PIDs, DTCs, freeze frame, VIN), J1939 (address claim, TP/BAM, DM1/DM2).
+
+**Phase 6 — The rest of "all CAN"**
+CAN XL (once there is an adapter to test against, since few support it so far), CANopen (NMT, SDO, PDO, EDS import), LIN on adapters that carry it, MF4 logging, network bridges to Linux SocketCAN.
+
+## Notes on adapters
+
+- **SocketCAN** is Linux-only and WPF is Windows-only, so the Windows app reaches it over the network (socketcand or cannelloni). A headless Linux build of the core could come later.
+- **candleLight** is reached on Windows directly through gs_usb over WinUSB, without SocketCAN.
+- **PEAK, Kvaser and Vector** each need that vendor's driver installed, and in some cases their redistributable DLL. Load each vendor library lazily, so a missing driver hides that adapter instead of crashing the app.
+- **BLF** is a proprietary Vector format. python-can's reader/writer is a good reference.
+
+## Open questions
+
+1. Project name and namespace: keep "CANbus Tool Box"?
+2. License: open source (which?) or private?
+3. Which hardware is on your bench right now? That decides the test order after SLCAN.
+4. Plotting library: ScottPlot (recommended, fast, MIT) or LiveCharts2?
+5. Single-window MDI or dockable panes (AvalonDock)? I recommend dockable panes.
+6. Should the UI eventually run cross-platform (Avalonia instead of WPF)? This is cheap to decide now and expensive later.

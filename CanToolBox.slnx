@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CanToolBox.Adapters.Slcan/CanToolBox.Adapters.Slcan.csproj" />
+    <Project Path="src/CanToolBox.Adapters.Virtual/CanToolBox.Adapters.Virtual.csproj" />
+    <Project Path="src/CanToolBox.App/CanToolBox.App.csproj" />
+    <Project Path="src/CanToolBox.Core/CanToolBox.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CanToolBox.Tests/CanToolBox.Tests.csproj" />
+  </Folder>
+</Solution>
