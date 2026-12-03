@@ -68,8 +68,12 @@ What exists: `CanToolBox.Core` (CanFrame for Classic/FD/XL, DLC maths, candump t
 
 Still to check against hardware: SLCAN on a real CANable/USBtin (only tested against the fake device), and the FD `Yn` data-bitrate codes, which follow the CANable 2.0 firmware and may differ on other SLCAN FD firmwares.
 
-**Phase 1 — Monitor and logging**
+**Phase 1 — Monitor and logging** ✅ done 2026-12-03
 Trace view and per-ID view, ID/data filters, bus load and error counters, record and replay for ASC, BLF, TRC, CSV and candump. Replay into the Virtual adapter or out onto a real bus.
+
+What exists: in Core, `FrameFilter` (filter text syntax), `MessageStatistics` (per-ID count, cycle times, data changes), `BusLoadMeter` with exact bit counts (stuff bits and CRC for Classic, FD's fixed stuff bits), and `FrameReplayer` (original spacing at any speed, loop, filter; 1 ms timer resolution plus a short spin). A new `CanToolBox.Logging` project reads and writes BLF (zlib containers), ASC, TRC 2.1 (reads 1.x and 2.x), CSV and candump; `LogRecorder` writes on a background queue, and `LogPlaybackAdapter` plays a log as a live bus. The app has Trace and Per ID tabs, a filter box, Record, Open log, Replay to bus with speed and loop, the "Log file playback…" device, and Rx/Tx/error counts, rate and bus load in the status bar. 135 tests; checked end to end in the app through UI Automation (record BLF, open it, play it as a device, replay onto a virtual bus).
+
+Known limits: only CSV keeps CAN XL frames; BLF, ASC, TRC and candump leave them out, and the app says how many. Error frames are left out of TRC and candump. Bus load counts only channel 1 for now. Still untested with real hardware.
 
 **Phase 2 — Transmit and the vendor adapters**
 PCAN, Kvaser, Vector and gs_usb adapters. Transmit list, periodic messages, burst/sequence send. CAN FD through the whole path: UI, logs and adapters.

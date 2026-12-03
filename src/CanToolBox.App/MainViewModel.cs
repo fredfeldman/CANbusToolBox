@@ -1,14 +1,23 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
+using System.IO;
 using System.Windows.Threading;
 using CanToolBox.Adapters.Slcan;
 using CanToolBox.Adapters.Virtual;
+using CanToolBox.App.Monitor;
 using CanToolBox.App.Trace;
 using CanToolBox.Core;
+using CanToolBox.Logging;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
 namespace CanToolBox.App;
+
+/// <summary>A replay speed in the speed list; 0 means as fast as possible.</summary>
+public sealed record SpeedChoice(string Label, double Speed)
+{
+    public override string ToString() => Label;
+}
 
 public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 {
@@ -22,23 +31,45 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private static readonly int[] AnyNominalBitrates = [10_000, 20_000, 33_333, 50_000, 83_333, 100_000, 125_000, 250_000, 500_000, 800_000, 1_000_000];
     private static readonly int[] AnyDataBitrates = [1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000];
 
-    private readonly IBusAdapter[] _adapters = [new VirtualAdapter(), new SlcanAdapter()];
+    private readonly IFileDialogs _dialogs;
+    private readonly IBusAdapter[] _adapters = [new VirtualAdapter(), new SlcanAdapter(), new LogPlaybackAdapter()];
     private readonly FrameDispatcher _dispatcher = new();
     private readonly TraceBuffer _trace = new(1_000_000);
+    private readonly MessageStatistics _stats = new();
+    private readonly BusLoadMeter _load = new();
+    private readonly TrafficCounters _counters = new();
+    private readonly Dictionary<MessageKey, MessageRow> _messageRows = [];
     private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _filterDelay;
     private readonly List<CanFrame> _scratch = new(MaxRowsPerTick);
 
     private IBusChannel? _channel;
+    private BusConfig? _config;
+    private LogRecorder? _recorder;
+    private CancellationTokenSource? _replayCts;
+    private FrameFilter _filter = FrameFilter.All;
+    private bool _traceFromFile;
+    private bool _playbackFinishedShown;
     private long _readSequence;
+    private long _statsVersion = -1;
     private long _timeBaseNs = HostClock.NowNs;
-    private long _rateWindowStartNs = HostClock.NowNs;
+    private long _lastSecondNs = HostClock.NowNs;
     private long _rateWindowStartCount;
+    private long _lastStatsRefreshNs;
+    private string _loadText = string.Empty;
+    private string _rateText = string.Empty;
 
-    public MainViewModel()
+    public MainViewModel(IFileDialogs dialogs)
     {
+        _dialogs = dialogs;
         _dispatcher.AddSink(_trace);
+        _dispatcher.AddSink(_stats);
+        _dispatcher.AddSink(_load);
+        _dispatcher.AddSink(_counters);
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(50), DispatcherPriority.Background, (_, _) => OnTick(), Dispatcher.CurrentDispatcher);
         _timer.Start();
+        _filterDelay = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background, (_, _) => ApplyFilter(), Dispatcher.CurrentDispatcher);
+        ReplaySpeed = ReplaySpeeds[1];
     }
 
     /// <summary>Raised after new rows were added, so the view can scroll to the end.</summary>
@@ -51,6 +82,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public ObservableCollection<int> DataBitrates { get; } = [];
 
     public RangeObservableCollection<TraceRow> Rows { get; } = [];
+
+    public ObservableCollection<MessageRow> MessageRows { get; } = [];
+
+    public IReadOnlyList<SpeedChoice> ReplaySpeeds { get; } =
+    [
+        new("0.5×", 0.5), new("1×", 1), new("2×", 2), new("5×", 5), new("10×", 10), new("Max", 0),
+    ];
 
     [ObservableProperty]
     [NotifyCanExecuteChangedFor(nameof(ConnectCommand))]
@@ -79,12 +117,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditSettings))]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(SendCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(SendCommand), nameof(ReplayCommand), nameof(OpenLogCommand))]
     public partial bool IsConnected { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditSettings))]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(OpenLogCommand))]
     public partial bool IsBusy { get; set; }
 
     public bool CanEditSettings => !IsConnected && !IsBusy;
@@ -97,6 +135,30 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     public partial string SendText { get; set; } = "123#DEADBEEF";
+
+    [ObservableProperty]
+    public partial string FilterText { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string FilterError { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(RecordButtonText))]
+    public partial bool IsRecording { get; set; }
+
+    public string RecordButtonText => IsRecording ? "■ Stop recording" : "● Record…";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ReplayButtonText))]
+    public partial bool IsReplaying { get; set; }
+
+    public string ReplayButtonText => IsReplaying ? "■ Stop replay" : "Replay to bus…";
+
+    [ObservableProperty]
+    public partial SpeedChoice ReplaySpeed { get; set; }
+
+    [ObservableProperty]
+    public partial bool ReplayLoop { get; set; }
 
     [ObservableProperty]
     public partial string StatusText { get; set; } = "Not connected";
@@ -155,6 +217,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         DeviceInfo device = SelectedDevice!;
         IBusAdapter adapter = _adapters.First(a => a.Id == device.AdapterId);
+        var options = new Dictionary<string, string>();
+        if (adapter is LogPlaybackAdapter)
+        {
+            string? path = _dialogs.PickLogToOpen("Log file to play as a bus");
+            if (path is null) return;
+            options[LogPlaybackAdapter.FileOption] = path;
+            options[LogPlaybackAdapter.SpeedOption] = ReplaySpeed.Speed.ToString(CultureInfo.InvariantCulture);
+            options[LogPlaybackAdapter.LoopOption] = ReplayLoop ? "true" : "false";
+        }
+
         var config = new BusConfig
         {
             Channel = 1,
@@ -163,6 +235,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             DataBitrate = SelectedDataBitrate,
             XlEnabled = XlEnabled && CanUseXl,
             ListenOnly = ListenOnly,
+            AdapterOptions = options,
         };
 
         IsBusy = true;
@@ -170,11 +243,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         try
         {
             IBusChannel channel = await adapter.OpenAsync(device, config);
+            if (_traceFromFile) ClearAll(); // a loaded log has its own time base; live frames would not line up with it
             _channel = channel;
+            _config = config;
             _timeBaseNs = HostClock.NowNs;
+            _playbackFinishedShown = false;
+            _load.SetBitrates(config.Channel, config.NominalBitrate, config.FdEnabled ? config.DataBitrate : config.NominalBitrate);
             _dispatcher.Attach(channel);
             IsConnected = true;
-            StatusText = $"Connected: {device.DisplayName}, {Describe(config)}";
+            StatusText = channel is LogPlaybackChannel playback
+                ? $"Playing {Path.GetFileName(playback.Path)} at {ReplaySpeed.Label}{(ReplayLoop ? ", looping" : string.Empty)}"
+                : $"Connected: {device.DisplayName}, {Describe(config)}";
             if (channel is SlcanChannel { FirmwareVersion: { } version }) StatusText += $", firmware {version}";
         }
         catch (Exception ex)
@@ -209,12 +288,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     [RelayCommand]
-    private void Clear()
-    {
-        _trace.Clear();
-        _readSequence = _trace.TotalCount;
-        Rows.Clear();
-    }
+    private void Clear() => ClearAll();
 
     [RelayCommand(CanExecute = nameof(IsConnected))]
     private async Task SendAsync()
@@ -236,21 +310,228 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    partial void OnFilterTextChanged(string value)
+    {
+        // Wait for a pause in typing: rebuilding the trace can take a moment with a full buffer.
+        _filterDelay.Stop();
+        _filterDelay.Start();
+    }
+
+    [RelayCommand]
+    private void ApplyFilterNow() => ApplyFilter();
+
+    /// <summary>Applies the filter now instead of after the typing delay.</summary>
+    public void ApplyFilter()
+    {
+        _filterDelay.Stop();
+        if (!FrameFilter.TryParse(FilterText, out FrameFilter? filter, out string? error))
+        {
+            FilterError = error ?? "Invalid filter";
+            return;
+        }
+
+        FilterError = string.Empty;
+        if (filter.Text == _filter.Text) return;
+        _filter = filter;
+        RebuildRows();
+        MessageRows.Clear();
+        _messageRows.Clear();
+        _statsVersion = -1;
+        RefreshMessageRows();
+    }
+
+    [RelayCommand]
+    private async Task RecordAsync()
+    {
+        if (_recorder is { } running)
+        {
+            _recorder = null;
+            _dispatcher.RemoveSink(running);
+            IsRecording = false;
+            await running.DisposeAsync();
+            StatusText = running.Error is { } err
+                ? $"Recording to {running.Path} failed: {err.Message}"
+                : $"Saved {running.Written:N0} frames to {running.Path}{SkippedNote(running.Skipped)}{DroppedNote(running.Dropped)}";
+            return;
+        }
+
+        string? path = _dialogs.PickLogToSave("Record to", $"trace-{DateTime.Now:yyyyMMdd-HHmmss}.blf");
+        if (path is null) return;
+        try
+        {
+            _recorder = LogRecorder.Start(path);
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Cannot record to {path}: {ex.Message}";
+            return;
+        }
+
+        _dispatcher.AddSink(_recorder);
+        IsRecording = true;
+        StatusText = $"Recording to {path}";
+    }
+
+    private bool CanOpenLog() => !IsConnected && !IsBusy;
+
+    [RelayCommand(CanExecute = nameof(CanOpenLog))]
+    private async Task OpenLogAsync()
+    {
+        string? path = _dialogs.PickLogToOpen("Open a log");
+        if (path is null) return;
+        await LoadLogAsync(path);
+    }
+
+    /// <summary>Shows a log file in the trace and per-ID views, with times from the start of the log.</summary>
+    public async Task LoadLogAsync(string path)
+    {
+        IsBusy = true;
+        StatusText = $"Reading {path}…";
+        try
+        {
+            ClearAll();
+            (long count, DateTimeOffset? start) = await Task.Run(() =>
+            {
+                using ILogReader reader = LogFormats.OpenReader(path);
+                long n = 0;
+                foreach (CanFrame frame in reader.ReadFrames())
+                {
+                    _trace.Add(frame);
+                    _stats.OnFrame(frame);
+                    _counters.OnFrame(frame);
+                    n++;
+                }
+
+                return (n, reader.StartTime);
+            });
+
+            _traceFromFile = true;
+            _timeBaseNs = 0;
+            RebuildRows();
+            _statsVersion = -1;
+            RefreshMessageRows();
+            StatusText = $"{Path.GetFileName(path)}: {count:N0} frames ({LogFormats.ForPath(path).Name})"
+                + (start is { } s ? $", recorded {s.LocalDateTime:G}" : string.Empty)
+                + (count > _trace.Capacity ? $"; the trace shows the last {_trace.Capacity:N0}" : string.Empty);
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Cannot read {path}: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private bool CanReplay() => IsConnected && _config is { ListenOnly: false };
+
+    // Concurrent so the same button can stop a replay that is running.
+    [RelayCommand(CanExecute = nameof(CanReplay), AllowConcurrentExecutions = true)]
+    private async Task ReplayAsync()
+    {
+        if (_replayCts is { } running)
+        {
+            await running.CancelAsync();
+            return;
+        }
+
+        if (_channel is not { } channel || _config is not { } config) return;
+        string? path = _dialogs.PickLogToOpen("Log to send onto the bus");
+        if (path is null) return;
+
+        using var cts = new CancellationTokenSource();
+        _replayCts = cts;
+        IsReplaying = true;
+        long skipped = 0;
+        StatusText = $"Replaying {Path.GetFileName(path)} at {ReplaySpeed.Label}{(ReplayLoop ? ", looping" : string.Empty)}";
+        try
+        {
+            long emitted = await FrameReplayer.RunAsync(
+                () => LogFormats.ReadFrames(path),
+                async (frame, ct) =>
+                {
+                    if (!CanSendOn(config, frame))
+                    {
+                        Interlocked.Increment(ref skipped);
+                        return;
+                    }
+
+                    await channel.SendAsync(frame with { Channel = config.Channel, Direction = FrameDirection.Tx }, ct);
+                },
+                new ReplayOptions { Speed = ReplaySpeed.Speed, Loop = ReplayLoop },
+                cts.Token);
+            StatusText = $"Replay done: {emitted - skipped:N0} frames sent{ReplaySkippedNote(skipped)}";
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText = $"Replay stopped{ReplaySkippedNote(skipped)}";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Replay failed: {ex.Message}";
+        }
+        finally
+        {
+            _replayCts = null;
+            IsReplaying = false;
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         _timer.Stop();
+        _filterDelay.Stop();
         await CloseChannelAsync();
+        if (_recorder is { } recorder)
+        {
+            _recorder = null;
+            _dispatcher.RemoveSink(recorder);
+            await recorder.DisposeAsync();
+        }
+
         await _dispatcher.DisposeAsync();
     }
 
     private async Task CloseChannelAsync()
     {
+        if (_replayCts is { } replay) await replay.CancelAsync();
         IBusChannel? channel = _channel;
         _channel = null;
+        if (_config is { } config) _load.RemoveChannel(config.Channel);
+        _config = null;
         IsConnected = false;
+        _loadText = string.Empty;
         if (channel is null) return;
         await _dispatcher.DetachAsync(channel);
         await channel.DisposeAsync();
+    }
+
+    private void ClearAll()
+    {
+        _trace.Clear();
+        _stats.Clear();
+        _counters.Reset();
+        _readSequence = _trace.TotalCount;
+        _rateWindowStartCount = _trace.TotalCount;
+        _statsVersion = -1;
+        _traceFromFile = false;
+        Rows.Clear();
+        MessageRows.Clear();
+        _messageRows.Clear();
+    }
+
+    /// <summary>Fills the trace grid again from the buffer, through the current filter.</summary>
+    private void RebuildRows()
+    {
+        var all = new List<CanFrame>();
+        _trace.CopySince(0, all, out _readSequence, out _);
+        long timeBase = _timeBaseNs;
+        FrameFilter filter = _filter;
+        List<TraceRow> rows = all.Where(filter.Matches).TakeLast(MaxRows).Select(f => new TraceRow(f, timeBase)).ToList();
+        Rows.Clear();
+        Rows.AddRange(rows);
+        RowsAppended?.Invoke(this, EventArgs.Empty);
     }
 
     private void OnTick()
@@ -258,41 +539,120 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         long now = HostClock.NowNs;
         if (!Paused)
         {
-            _scratch.Clear();
-            _trace.CopySince(_readSequence, _scratch, out _readSequence, out _, MaxRowsPerTick);
-            if (_scratch.Count > 0)
+            AppendNewRows();
+            if (now - _lastStatsRefreshNs >= 250_000_000)
             {
-                long timeBase = _timeBaseNs;
-                if (Rows.Count + _scratch.Count > MaxRows)
-                {
-                    Rows.RemoveFirst(Math.Max(TrimRows, Rows.Count + _scratch.Count - MaxRows));
-                }
-
-                Rows.AddRange(_scratch.Select(f => new TraceRow(f, timeBase)));
-                RowsAppended?.Invoke(this, EventArgs.Empty);
+                _lastStatsRefreshNs = now;
+                RefreshMessageRows();
             }
         }
 
-        if (now - _rateWindowStartNs >= 1_000_000_000)
+        if (_channel is LogPlaybackChannel { Finished: true } playback && !_playbackFinishedShown)
+        {
+            _playbackFinishedShown = true;
+            StatusText = playback.PlaybackError is { } err
+                ? $"Playback of {Path.GetFileName(playback.Path)} failed: {err.Message}"
+                : $"Playback of {Path.GetFileName(playback.Path)} finished";
+        }
+
+        if (now - _lastSecondNs >= 1_000_000_000)
         {
             long total = _trace.TotalCount;
-            double rate = (total - _rateWindowStartCount) / ((now - _rateWindowStartNs) / 1e9);
-            _rateWindowStartNs = now;
+            double rate = (total - _rateWindowStartCount) / ((now - _lastSecondNs) / 1e9);
+            _lastSecondNs = now;
             _rateWindowStartCount = total;
-
-            BusStatus? status = _channel?.Status;
-            BusStateText = status is { } s ? $"Bus: {s.State}" : string.Empty;
-            string counters = string.Create(CultureInfo.InvariantCulture, $"Frames: {total:N0}   Rate: {rate:N0}/s");
-            if (status is { } st)
-            {
-                if (st.TransmitErrorCounter is int tec) counters += $"   TEC {tec} REC {st.ReceiveErrorCounter}";
-                if (st.DroppedFrames > 0) counters += $"   Dropped: {st.DroppedFrames:N0}";
-                if (st.AdapterErrors > 0) counters += $"   Adapter errors: {st.AdapterErrors:N0}";
-            }
-
-            CountersText = counters;
+            _rateText = string.Create(CultureInfo.InvariantCulture, $"{rate:N0}/s");
+            _loadText = _config is { } config && _load.TakeLoad(now).TryGetValue(config.Channel, out double load)
+                ? string.Create(CultureInfo.InvariantCulture, $"   Load {load * 100:0.0}%")
+                : string.Empty;
+            UpdateCounters();
         }
     }
+
+    private void AppendNewRows()
+    {
+        _scratch.Clear();
+        _trace.CopySince(_readSequence, _scratch, out _readSequence, out _, MaxRowsPerTick);
+        if (_scratch.Count == 0) return;
+
+        long timeBase = _timeBaseNs;
+        FrameFilter filter = _filter;
+        List<TraceRow> rows = filter.IsEmpty
+            ? _scratch.ConvertAll(f => new TraceRow(f, timeBase))
+            : _scratch.Where(filter.Matches).Select(f => new TraceRow(f, timeBase)).ToList();
+        if (rows.Count == 0) return;
+        if (Rows.Count + rows.Count > MaxRows)
+        {
+            Rows.RemoveFirst(Math.Max(TrimRows, Rows.Count + rows.Count - MaxRows));
+        }
+
+        Rows.AddRange(rows);
+        RowsAppended?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Brings the per-ID list up to date, adding new IDs in order and updating the rest in place.</summary>
+    private void RefreshMessageRows()
+    {
+        long version = _stats.Version;
+        if (version == _statsVersion) return;
+        _statsVersion = version;
+
+        long timeBase = _timeBaseNs;
+        foreach (MessageStats s in _stats.Snapshot())
+        {
+            if (!_messageRows.TryGetValue(s.Key, out MessageRow? row))
+            {
+                if (!_filter.Matches(s.LastFrame)) continue;
+                row = new MessageRow(s.Key, s.LastFrame);
+                _messageRows.Add(s.Key, row);
+                int at = 0;
+                while (at < MessageRows.Count && MessageRow.Compare(MessageRows[at].Key, s.Key) < 0) at++;
+                MessageRows.Insert(at, row);
+            }
+
+            row.Update(s, timeBase);
+        }
+    }
+
+    private void UpdateCounters()
+    {
+        string counters = string.Create(CultureInfo.InvariantCulture,
+            $"Rx {_counters.Rx:N0}   Tx {_counters.Tx:N0}   Errors {_counters.Errors:N0}   {_rateText}{_loadText}");
+        if (_channel?.Status is { } st)
+        {
+            BusStateText = $"Bus: {st.State}";
+            if (st.TransmitErrorCounter is int tec) counters += $"   TEC {tec} REC {st.ReceiveErrorCounter}";
+            if (st.DroppedFrames > 0) counters += $"   Dropped: {st.DroppedFrames:N0}";
+            if (st.AdapterErrors > 0) counters += $"   Adapter errors: {st.AdapterErrors:N0}";
+        }
+        else
+        {
+            BusStateText = string.Empty;
+        }
+
+        if (_recorder is { } r)
+        {
+            counters += string.Create(CultureInfo.InvariantCulture, $"   ● REC {Path.GetFileName(r.Path)} {r.Recorded:N0}");
+            if (r.Dropped > 0) counters += $" (dropped {r.Dropped:N0})";
+            if (r.Error is { } err) counters += $" FAILED: {err.Message}";
+        }
+
+        CountersText = counters;
+    }
+
+    private static bool CanSendOn(BusConfig config, CanFrame frame) =>
+        !frame.IsError
+        && (frame.Format != FrameFormat.Fd || config.FdEnabled)
+        && (frame.Format != FrameFormat.Xl || config.XlEnabled);
+
+    private static string SkippedNote(long skipped) =>
+        skipped > 0 ? $" ({skipped:N0} frames this format cannot hold were left out)" : string.Empty;
+
+    private static string ReplaySkippedNote(long skipped) =>
+        skipped > 0 ? $" ({skipped:N0} error, FD or XL frames this bus cannot send were left out)" : string.Empty;
+
+    private static string DroppedNote(long dropped) =>
+        dropped > 0 ? $"; {dropped:N0} lost because the disk could not keep up" : string.Empty;
 
     private static string Describe(BusConfig c)
     {

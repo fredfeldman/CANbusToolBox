@@ -46,6 +46,12 @@ public abstract class BusChannelBase : IBusChannel
 
     protected bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
+    /// <summary>
+    /// When true (the default), <see cref="Publish"/> stamps frames with <see cref="BusConfig.Channel"/>.
+    /// Sources that carry several channels, such as a log playback, keep their own numbers.
+    /// </summary>
+    protected virtual bool StampChannel => true;
+
     public async ValueTask SendAsync(CanFrame frame, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -73,7 +79,7 @@ public abstract class BusChannelBase : IBusChannel
     /// <summary>Puts a received frame in the queue, stamping the logical channel. Safe from any thread.</summary>
     protected void Publish(CanFrame frame)
     {
-        if (frame.Channel != Config.Channel)
+        if (StampChannel && frame.Channel != Config.Channel)
         {
             frame = frame with { Channel = Config.Channel };
         }

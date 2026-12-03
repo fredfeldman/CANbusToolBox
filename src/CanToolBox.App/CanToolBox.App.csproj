@@ -4,6 +4,7 @@
     <ProjectReference Include="..\CanToolBox.Core\CanToolBox.Core.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Virtual\CanToolBox.Adapters.Virtual.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Slcan\CanToolBox.Adapters.Slcan.csproj" />
+    <ProjectReference Include="..\CanToolBox.Logging\CanToolBox.Logging.csproj" />
   </ItemGroup>
 
   <ItemGroup>
