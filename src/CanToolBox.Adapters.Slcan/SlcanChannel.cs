@@ -31,10 +31,11 @@ public sealed class SlcanChannel : BusChannelBase
     private Thread? _readerThread;
     private volatile bool _stopping;
 
-    private SlcanChannel(Stream stream, DeviceInfo device, BusConfig config, Action? releaseTransport, TimeSpan commandTimeout)
+    private SlcanChannel(Stream stream, DeviceInfo device, BusConfig config, SlcanDialect dialect, Action? releaseTransport, TimeSpan commandTimeout)
         : base(device, config)
     {
         _stream = stream;
+        Dialect = dialect;
         _releaseTransport = releaseTransport;
         _commandTimeout = commandTimeout;
     }
@@ -42,25 +43,30 @@ public sealed class SlcanChannel : BusChannelBase
     /// <summary>The device's answer to <c>V</c> (hardware and firmware version), if it gave one.</summary>
     public string? FirmwareVersion { get; private set; }
 
+    /// <summary>The firmware command set this channel talks.</summary>
+    public SlcanDialect Dialect { get; }
+
     /// <summary>Sets up the device on <paramref name="stream"/> and starts receiving.</summary>
     /// <param name="releaseTransport">Called after the channel closes, for example to close the serial port.</param>
-    /// <exception cref="ArgumentException">The configuration asks for something SLCAN cannot do.</exception>
+    /// <param name="dialect">The firmware's command set; <see cref="SlcanDialect.Lawicel"/> when null.</param>
+    /// <exception cref="ArgumentException">The configuration asks for something this firmware cannot do.</exception>
     /// <exception cref="SlcanException">The device refused a set-up command or did not answer.</exception>
-    public static SlcanChannel Open(Stream stream, DeviceInfo device, BusConfig config, Action? releaseTransport = null, TimeSpan? commandTimeout = null)
+    public static SlcanChannel Open(Stream stream, DeviceInfo device, BusConfig config, SlcanDialect? dialect = null, Action? releaseTransport = null, TimeSpan? commandTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(config);
+        dialect ??= SlcanDialect.Lawicel;
         if (config.XlEnabled) throw new ArgumentException("SLCAN cannot carry CAN XL.", nameof(config));
         if (config.NominalSegments is not null || config.DataSegments is not null)
             throw new ArgumentException("SLCAN only takes fixed bitrates, not raw bit-timing segments.", nameof(config));
 
         // Check every setting before talking to the device, so a bad config never half-opens it.
-        string nominal = SlcanProtocol.SetNominalBitrateCommand(config.NominalBitrate);
-        string? data = config.FdEnabled ? SlcanProtocol.SetDataBitrateCommand(config.DataBitrate) : null;
+        string nominal = dialect.SetNominalBitrateCommand(config.NominalBitrate);
+        string? data = config.FdEnabled ? dialect.SetDataBitrateCommand(config.DataBitrate) : null;
 
         if (stream.CanTimeout) stream.ReadTimeout = PollTimeoutMs;
 
-        var channel = new SlcanChannel(stream, device, config, releaseTransport, commandTimeout ?? TimeSpan.FromMilliseconds(1000));
+        var channel = new SlcanChannel(stream, device, config, dialect, releaseTransport, commandTimeout ?? TimeSpan.FromMilliseconds(1000));
         channel.Handshake(nominal, data);
         channel._readerThread = new Thread(channel.ReadLoop)
         {
@@ -126,17 +132,23 @@ public sealed class SlcanChannel : BusChannelBase
     private void Handshake(string nominalCommand, string? dataCommand)
     {
         // Clear anything half-typed on the device, then forget whatever it said.
-        WriteRaw("\r\r\r");
+        WriteRaw(new string(SlcanProtocol.Ok, 3));
         DrainFor(TimeSpan.FromMilliseconds(100));
 
-        // Close in case the channel was left open; a device that was already closed answers with an error.
+        // Close in case the channel was left open. A Lawicel device that was already closed answers with an error; ignore it.
         WriteLine("C");
-        TryAwaitResult(out _);
+        if (Dialect.AnswersCommands) TryAwaitResult(out _);
 
+        // V is the one command every dialect answers. For firmwares that answer nothing else,
+        // this reply is the only proof that an SLCAN device is listening at all.
         WriteLine("V");
-        if (TryAwaitReply(r => r.Kind is SlcanReplyKind.Other or SlcanReplyKind.Error, out SlcanReply version) && version.Kind == SlcanReplyKind.Other)
+        if (TryAwaitReply(r => IsVersionReply(r) || r.Kind == SlcanReplyKind.Error, out SlcanReply version))
         {
-            FirmwareVersion = version.Text;
+            if (version.Kind != SlcanReplyKind.Error) FirmwareVersion = version.Text;
+        }
+        else if (!Dialect.AnswersCommands)
+        {
+            throw new SlcanException($"No answer to 'V' within {_commandTimeout.TotalMilliseconds:0} ms. Is this a {Dialect.DisplayName} device?");
         }
 
         Command(nominalCommand, $"The device refused nominal bitrate {Config.NominalBitrate} bit/s ({nominalCommand}).");
@@ -145,13 +157,33 @@ public sealed class SlcanChannel : BusChannelBase
             Command(dataCommand, $"The device refused CAN FD data bitrate {Config.DataBitrate} bit/s ({dataCommand}). Its firmware may not support CAN FD.");
         }
 
-        string open = Config.ListenOnly ? "L" : "O";
-        Command(open, Config.ListenOnly ? "The device refused listen-only mode (L)." : "The device refused to open the channel (O).");
+        if (Dialect.ListenOnly == ListenOnlyStyle.ModeM1)
+        {
+            Command(Config.ListenOnly ? "M1" : "M0", "The device refused the mode command (M).");
+            Command("O", "The device refused to open the channel (O).");
+        }
+        else
+        {
+            Command(Config.ListenOnly ? "L" : "O", Config.ListenOnly ? "The device refused listen-only mode (L)." : "The device refused to open the channel (O).");
+        }
     }
+
+    /// <summary>
+    /// The answer to V: any line that is not a frame. CANable 2.0 answers "&lt;git version&gt; &lt;repository&gt;",
+    /// which can start with a frame letter such as 'b' or 'd', so a line that does not decode as a frame counts too.
+    /// </summary>
+    private static bool IsVersionReply(SlcanReply reply) =>
+        reply.Kind == SlcanReplyKind.Other
+        || (reply.Kind == SlcanReplyKind.Frame && !SlcanProtocol.TryDecodeFrame(reply.Text, out _, out _));
 
     private void Command(string command, string errorMessage)
     {
         WriteLine(command);
+        if (!Dialect.AnswersCommands)
+        {
+            return; // the firmware never answers; the settings were checked against its code tables before opening
+        }
+
         if (!TryAwaitResult(out bool ok))
         {
             throw new SlcanException($"No answer to '{command}' within {_commandTimeout.TotalMilliseconds:0} ms. Is this an SLCAN device, and is it set to the right serial speed?");

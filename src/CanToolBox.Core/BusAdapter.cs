@@ -24,6 +24,9 @@ public sealed record AdapterCapabilities
 /// <param name="DisplayName">Name to show in the UI.</param>
 public sealed record DeviceInfo(string AdapterId, string DeviceId, string DisplayName, AdapterCapabilities Capabilities)
 {
+    /// <summary>Adapter-specific facts found while enumerating (USB IDs, firmware dialect, serial number…).</summary>
+    public IReadOnlyDictionary<string, string> Properties { get; init; } = new Dictionary<string, string>();
+
     public override string ToString() => DisplayName;
 }
 

@@ -100,14 +100,43 @@ public class SlcanProtocolTests
         Assert.Equal("t1230", Assert.Single(replies).Text);
     }
 
+}
+
+public class SlcanDialectTests
+{
     [Fact]
-    public void UnsupportedBitrateIsRefusedBeforeTalkingToTheDevice() =>
-        Assert.Throws<ArgumentException>(() => SlcanProtocol.SetNominalBitrateCommand(333_000));
+    public void UnsupportedBitrateIsRefused() =>
+        Assert.Throws<ArgumentException>(() => SlcanDialect.Lawicel.SetNominalBitrateCommand(333_000));
+
+    [Fact]
+    public void LawicelS7Is800k() => Assert.Equal("S7", SlcanDialect.Lawicel.SetNominalBitrateCommand(800_000));
+
+    [Fact]
+    public void LawicelHasNoFd() =>
+        Assert.Throws<ArgumentException>(() => SlcanDialect.Lawicel.SetDataBitrateCommand(2_000_000));
+
+    [Fact]
+    public void CanableHas83kOnS9AndNoBroken750k()
+    {
+        Assert.Equal("S9", SlcanDialect.CanableFd.SetNominalBitrateCommand(83_333));
+        Assert.Throws<ArgumentException>(() => SlcanDialect.CanableFd.SetNominalBitrateCommand(750_000));
+        Assert.Throws<ArgumentException>(() => SlcanDialect.CanableFd.SetNominalBitrateCommand(800_000));
+    }
+
+    [Theory]
+    [InlineData(2_000_000, "Y2")]
+    [InlineData(5_000_000, "Y5")]
+    public void CanableDataBitrates(int bitrate, string command) =>
+        Assert.Equal(command, SlcanDialect.CanableFd.SetDataBitrateCommand(bitrate));
+
+    [Fact]
+    public void CanableHasNoOtherDataBitrates() =>
+        Assert.Throws<ArgumentException>(() => SlcanDialect.CanableFd.SetDataBitrateCommand(4_000_000));
 }
 
 public class SlcanChannelTests
 {
-    private static readonly DeviceInfo Device = new(SlcanAdapter.AdapterId, "FAKE", "Fake SLCAN", SlcanAdapter.Capabilities);
+    private static readonly DeviceInfo Device = new(SlcanAdapter.AdapterId, "FAKE", "Fake SLCAN", SlcanAdapter.CapabilitiesFor(SlcanDialect.Lawicel));
 
     [Fact]
     public async Task OpenSendsBitrateThenOpenAndReportsFirmware()
@@ -122,22 +151,28 @@ public class SlcanChannelTests
     }
 
     [Fact]
-    public async Task ListenOnlyUsesLCommandAndFdSetsDataBitrate()
+    public async Task LawicelListenOnlyOpensWithL()
     {
         using var device = new FakeSlcanDevice();
-        await using SlcanChannel channel = SlcanChannel.Open(device, Device,
-            new BusConfig { NominalBitrate = 500_000, FdEnabled = true, DataBitrate = 2_000_000, ListenOnly = true });
+        await using SlcanChannel channel = SlcanChannel.Open(device, Device, new BusConfig { NominalBitrate = 500_000, ListenOnly = true });
 
-        Assert.Equal(["C", "V", "S6", "Y2", "L"], device.Commands.Where(c => c.Length > 0));
+        Assert.Equal(["C", "V", "S6", "L"], device.Commands.Where(c => c.Length > 0));
     }
 
     [Fact]
-    public void RefusedDataBitrateMeansNoFdFirmware()
+    public void LawicelDeviceRefusingTheBitrateFailsTheOpen()
     {
-        using var device = new FakeSlcanDevice { Refuse = { "Y2" } };
-        var ex = Assert.Throws<SlcanException>(() =>
-            SlcanChannel.Open(device, Device, new BusConfig { FdEnabled = true, DataBitrate = 2_000_000 }));
-        Assert.Contains("CAN FD", ex.Message);
+        using var device = new FakeSlcanDevice { Refuse = { "S6" } };
+        var ex = Assert.Throws<SlcanException>(() => SlcanChannel.Open(device, Device, new BusConfig()));
+        Assert.Contains("500000", ex.Message);
+    }
+
+    [Fact]
+    public void FdOnLawicelIsRefusedBeforeTalkingToTheDevice()
+    {
+        using var device = new FakeSlcanDevice();
+        Assert.Throws<ArgumentException>(() => SlcanChannel.Open(device, Device, new BusConfig { FdEnabled = true }));
+        Assert.Empty(device.Commands);
     }
 
     [Fact]
@@ -206,6 +241,11 @@ internal sealed class FakeSlcanDevice : Stream
 
     public bool Silent { get; init; }
 
+    /// <summary>False imitates the CANable 2.0 firmware: no reply to anything except V.</summary>
+    public bool AnswersCommands { get; init; } = true;
+
+    public string VersionReply { get; init; } = "V1013";
+
     public bool ReleasedByHost { get; private set; }
 
     public IReadOnlyList<string> Commands
@@ -269,8 +309,9 @@ internal sealed class FakeSlcanDevice : Stream
                 _line.Clear();
                 _commands.Add(command);
                 if (Silent) continue;
-                if (Refuse.Contains(command)) reply += "\a";
-                else if (command == "V") reply += "V1013\r";
+                if (command == "V") reply += VersionReply + "\r";
+                else if (!AnswersCommands) continue;
+                else if (Refuse.Contains(command)) reply += "\a";
                 else if (command.Length > 0 && command[0] is 't' or 'T' or 'r' or 'R' or 'd' or 'D' or 'b' or 'B') reply += command[0] is 'T' or 'R' or 'D' or 'B' ? "Z\r" : "z\r";
                 else reply += "\r";
             }

@@ -5,7 +5,8 @@ using CanToolBox.Core;
 namespace CanToolBox.Adapters.Slcan;
 
 /// <summary>
-/// The Lawicel / SLCAN ASCII protocol, with the CAN FD extension used by CANable 2.0 firmware.
+/// The Lawicel / SLCAN ASCII frame syntax, with the CAN FD extension used by CANable 2.0 firmware.
+/// The commands that differ between firmwares live in <see cref="SlcanDialect"/>.
 /// </summary>
 /// <remarks>
 /// Frame lines (sent and received), all ending in carriage return:
@@ -15,53 +16,13 @@ namespace CanToolBox.Adapters.Slcan;
 /// <item><c>d</c> / <c>D</c> CAN FD without bit-rate switch; <c>b</c> / <c>B</c> CAN FD with bit-rate switch</item>
 /// </list>
 /// A received line may end in four extra hex digits: a millisecond timestamp (0–59999) when the device has timestamps on (<c>Z1</c>).
-/// The device answers a command with a carriage return (OK) or BEL, 0x07 (error); after a transmit some firmwares answer <c>z</c> or <c>Z</c>.
+/// Lawicel firmwares answer a command with a carriage return (OK) or BEL, 0x07 (error), and some answer a transmit with <c>z</c> or <c>Z</c>;
+/// CANable 2.0 firmware answers nothing (see <see cref="SlcanDialect.AnswersCommands"/>).
 /// </remarks>
 public static class SlcanProtocol
 {
     public const char Ok = '\r';
     public const char Error = '\a';
-
-    /// <summary>Nominal bitrates and their <c>Sn</c> command digit.</summary>
-    public static IReadOnlyDictionary<int, char> NominalBitrateCodes { get; } = new Dictionary<int, char>
-    {
-        [10_000] = '0',
-        [20_000] = '1',
-        [50_000] = '2',
-        [100_000] = '3',
-        [125_000] = '4',
-        [250_000] = '5',
-        [500_000] = '6',
-        [800_000] = '7',
-        [1_000_000] = '8',
-    };
-
-    /// <summary>
-    /// CAN FD data bitrates and their <c>Yn</c> command digit (the digit is the rate in Mbit/s).
-    /// This follows the CANable 2.0 firmware; other SLCAN FD firmwares may differ.
-    /// </summary>
-    public static IReadOnlyDictionary<int, char> DataBitrateCodes { get; } = new Dictionary<int, char>
-    {
-        [1_000_000] = '1',
-        [2_000_000] = '2',
-        [4_000_000] = '4',
-        [5_000_000] = '5',
-        [8_000_000] = '8',
-    };
-
-    public static string SetNominalBitrateCommand(int bitrate)
-    {
-        return NominalBitrateCodes.TryGetValue(bitrate, out char code)
-            ? $"S{code}"
-            : throw new ArgumentException($"SLCAN has no code for {bitrate} bit/s. Supported: {string.Join(", ", NominalBitrateCodes.Keys)}.", nameof(bitrate));
-    }
-
-    public static string SetDataBitrateCommand(int bitrate)
-    {
-        return DataBitrateCodes.TryGetValue(bitrate, out char code)
-            ? $"Y{code}"
-            : throw new ArgumentException($"SLCAN has no CAN FD data-bitrate code for {bitrate} bit/s. Supported: {string.Join(", ", DataBitrateCodes.Keys)}.", nameof(bitrate));
-    }
 
     /// <summary>The line (without the closing carriage return) that sends <paramref name="frame"/>.</summary>
     public static string EncodeFrame(CanFrame frame)
