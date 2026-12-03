@@ -75,8 +75,12 @@ What exists: in Core, `FrameFilter` (filter text syntax), `MessageStatistics` (p
 
 Known limits: only CSV keeps CAN XL frames; BLF, ASC, TRC and candump leave them out, and the app says how many. Error frames are left out of TRC and candump. Bus load counts only channel 1 for now. Still untested with real hardware.
 
-**Phase 2 — Transmit and the vendor adapters**
+**Phase 2 — Transmit and the vendor adapters** ✅ done 2026-12-03 (code complete; no vendor hardware tested)
 PCAN, Kvaser, Vector and gs_usb adapters. Transmit list, periodic messages, burst/sequence send. CAN FD through the whole path: UI, logs and adapters.
+
+What exists: four new adapter projects. `Adapters.Pcan` uses PCANBasic.dll for classic and FD (80 MHz FD timing string, BTR0/BTR1 for classic) and gets error frames and echo. `Adapters.Kvaser` uses canlib32.dll and turns TXACK into Tx echo. `Adapters.Vector` uses vxlapi64.dll (XL API v3 for classic, v4 for FD) and checks for init access: without it, it joins at the bus's own bitrate. `Adapters.GsUsb` drives candleLight and other gs_usb devices directly over WinUSB with no extra driver, including FD, hardware timestamps, termination and bus errors. Each vendor DLL loads lazily, so a missing driver only hides that adapter, and the status bar names what is missing. Core gained `HardwareClock`, which maps device timestamps onto the host clock (unwraps 32-bit counters, never stamps a frame later than it arrived), `PeriodicTransmitter` (one timing thread, bursts, trigger counts, frames that change while running), `TransmitSequence`, and bit timing with a bitrate tolerance for rates such as 83.333k. The app has a transmit list: send once, cyclic per row, or run the rows as a sequence with repeat. The list is saved in `%APPDATA%\CANbusToolBox\transmit.json`. 176 tests. Checked in the app through UI Automation on a virtual bus: cyclic 100 ms rows measured 100.0 ms on average, a sequence ran, and the list was saved on close.
+
+Known limits: PEAK, Kvaser, Vector and gs_usb have only been tested against their struct layouts and conversions, never against a real device or driver. Some Kvaser canlib constants (status and capability bits, `canReadErrorCounters`) are from memory and need checking against canlib.h. gs_usb opens one channel per device at a time. Rows sent by a sequence do not add to that row's Sent count; the status bar Tx count is right.
 
 **Phase 3 — DBC**
 DBC parser: multiplexed signals, value tables, FD frames, extended multiplexing, J1939 PGNs. Decoded-signal view, signal plots, signal-based transmit (edit physical values; the tool encodes the frame).

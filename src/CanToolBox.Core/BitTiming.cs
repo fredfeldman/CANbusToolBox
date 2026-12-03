@@ -30,12 +30,15 @@ public sealed record BitTimingConstraints(
 public static class BitTimingCalculator
 {
     /// <summary>
-    /// Finds segment values that hit <paramref name="bitrate"/> exactly with the sample point
-    /// closest to <paramref name="samplePoint"/>. On a tie it prefers more time quanta per bit
-    /// (finer resolution). Returns null when no prescaler divides the clock to that bitrate exactly.
+    /// Finds segment values that hit <paramref name="bitrate"/> with the sample point closest to
+    /// <paramref name="samplePoint"/>. Exact bitrates win; with <paramref name="maxBitrateError"/> above zero
+    /// (0.005 = 0.5 %), a near bitrate is accepted when no exact one exists, as for 83.333 kbit/s.
+    /// Among equal bitrate errors the closest sample point wins, then more time quanta per bit.
+    /// Returns null when nothing is close enough.
     /// </summary>
-    public static BitTimingSegments? Calculate(BitTimingConstraints c, long bitrate, double samplePoint)
+    public static BitTimingSegments? Calculate(BitTimingConstraints c, long bitrate, double samplePoint, double maxBitrateError = 0)
     {
+        ArgumentNullException.ThrowIfNull(c);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bitrate);
         if (samplePoint is <= 0 or >= 1)
         {
@@ -43,20 +46,24 @@ public static class BitTimingCalculator
         }
 
         BitTimingSegments? best = null;
-        double bestError = double.MaxValue;
+        double bestRateError = double.MaxValue;
+        double bestSpError = double.MaxValue;
         int minQuanta = 1 + c.Tseg1Min + c.Tseg2Min;
         int maxQuanta = 1 + c.Tseg1Max + c.Tseg2Max;
 
         for (int brp = c.BrpMin; brp <= c.BrpMax; brp++)
         {
-            long divisor = brp * bitrate;
-            if (c.ClockHz % divisor != 0) continue;
+            double exactQuanta = (double)c.ClockHz / ((double)brp * bitrate);
+            if (exactQuanta < minQuanta - 0.5) break; // larger prescalers only give fewer quanta
+            int q = (int)Math.Round(exactQuanta);
+            if (q < minQuanta || q > maxQuanta) continue;
 
-            long quanta = c.ClockHz / divisor;
-            if (quanta < minQuanta) break; // larger prescalers only give fewer quanta
-            if (quanta > maxQuanta) continue;
+            double actual = (double)c.ClockHz / ((double)brp * q);
+            double rateError = Math.Abs(actual - bitrate) / bitrate;
+            bool exact = c.ClockHz % ((long)brp * q) == 0 && c.ClockHz / ((long)brp * q) == bitrate;
+            if (exact) rateError = 0;
+            else if (rateError > maxBitrateError) continue;
 
-            int q = (int)quanta;
             int tseg1 = (int)Math.Round(samplePoint * q) - 1;
             tseg1 = Math.Clamp(tseg1, c.Tseg1Min, c.Tseg1Max);
             int tseg2 = q - 1 - tseg1;
@@ -74,11 +81,15 @@ public static class BitTimingCalculator
             if (tseg1 < c.Tseg1Min || tseg1 > c.Tseg1Max) continue;
 
             var candidate = new BitTimingSegments(brp, tseg1, tseg2, Math.Min(tseg2, c.SjwMax));
-            double error = Math.Abs(candidate.SamplePoint - samplePoint);
-            if (error < bestError - 1e-9 || (Math.Abs(error - bestError) <= 1e-9 && q > best!.Value.QuantaPerBit))
+            double spError = Math.Abs(candidate.SamplePoint - samplePoint);
+            bool better = rateError < bestRateError - 1e-9
+                || (Math.Abs(rateError - bestRateError) <= 1e-9
+                    && (spError < bestSpError - 1e-9 || (Math.Abs(spError - bestSpError) <= 1e-9 && q > best!.Value.QuantaPerBit)));
+            if (better)
             {
                 best = candidate;
-                bestError = error;
+                bestRateError = rateError;
+                bestSpError = spError;
             }
         }
 

@@ -51,6 +51,14 @@ Type into the Filter box; it applies to Trace and Per ID (the recording always g
 
 Terms of the same kind are alternatives; different kinds must all match. `fd classic 100-1FF !123 rx` shows received Classic and FD frames with IDs 100–1FF except 123.
 
+## Transmit list
+
+The panel under the trace keeps a list of frames to send, written in the send box syntax below. The list is saved between sessions.
+
+- **Send selected** sends the selected row once (Burst copies back to back).
+- **▶ Start cyclic** sends every ticked row on its own cycle, in ms. Editing a row's frame while it runs changes what goes out on the next cycle.
+- **▶ Run sequence** sends the ticked rows in list order. Each row's time is the pause after it. **Repeat** sets how many times the sequence runs; 0 means until stopped.
+
 ## Supported hardware
 
 | Adapter | How it is found | Notes |
@@ -58,14 +66,25 @@ Terms of the same kind are alternatives; different kinds must all match. `fd cla
 | Jhoinrch RH-02 PRO / RH-02 Plus, CANable 2.x | USB ID `16D0:117E` → "CANable 2.0 FD / RH-02 PRO on COMx" | CAN FD at 2 or 5 Mbit/s data rate. The firmware never answers commands, so a wrong setting cannot be reported. No timestamps and no error frames. After bus-off, disconnect and connect again. 750 kbit/s is left out because the firmware's timing for it is wrong. |
 | USBtin | USB ID `04D8:000A` | Classic CAN only |
 | Other SLCAN (Lawicel) serial adapters | Listed as "SLCAN? <device name>" | Classic CAN only; pick the right port, since every serial port is listed |
+| candleLight, CANable with candleLight firmware, other gs_usb devices | WinUSB interface of a gs_usb device | No extra driver (Windows binds WinUSB itself). CAN FD if the firmware supports it, hardware timestamps, bus errors, termination. One channel per device at a time. |
+| PEAK PCAN-USB, PCAN-USB FD, PCAN-USB Pro (FD) | PCAN-Basic | Install PEAK's driver; PCANBasic.dll comes with it. Classic and FD. |
+| Kvaser | CANlib | Install Kvaser's driver (canlib32.dll). Classic and FD. |
+| Vector VN16xx and others | XL Driver Library | Install Vector's driver and vxlapi64.dll. Without init access (another application owns the channel), it joins at the bus's own bitrate. |
+
+If a vendor's library is missing, that adapter is skipped and the status bar says which ones.
+The PEAK, Kvaser, Vector and gs_usb adapters have not yet been tested with real hardware.
 
 ## Layout
 
 | Project | What it holds |
 |---|---|
-| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bus load, replay timing, bit timing, candump text |
+| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text |
 | `src/CanToolBox.Adapters.Virtual` | In-process virtual buses and the demo traffic generator |
 | `src/CanToolBox.Adapters.Slcan` | SLCAN / Lawicel serial adapters (CANable, USBtin, …) |
+| `src/CanToolBox.Adapters.GsUsb` | candleLight / gs_usb over WinUSB |
+| `src/CanToolBox.Adapters.Pcan` | PEAK PCAN-Basic |
+| `src/CanToolBox.Adapters.Kvaser` | Kvaser CANlib |
+| `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `tests/CanToolBox.Tests` | xUnit tests |

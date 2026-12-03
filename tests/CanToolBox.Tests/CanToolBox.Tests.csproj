@@ -1,10 +1,11 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
@@ -23,6 +24,10 @@
     <ProjectReference Include="..\..\src\CanToolBox.Adapters.Virtual\CanToolBox.Adapters.Virtual.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Adapters.Slcan\CanToolBox.Adapters.Slcan.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Logging\CanToolBox.Logging.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Adapters.Pcan\CanToolBox.Adapters.Pcan.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Adapters.Kvaser\CanToolBox.Adapters.Kvaser.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Adapters.Vector\CanToolBox.Adapters.Vector.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
   </ItemGroup>
 
 </Project>

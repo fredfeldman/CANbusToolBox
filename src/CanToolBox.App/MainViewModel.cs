@@ -2,10 +2,15 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Windows.Threading;
+using CanToolBox.Adapters.GsUsb;
+using CanToolBox.Adapters.Kvaser;
+using CanToolBox.Adapters.Pcan;
 using CanToolBox.Adapters.Slcan;
+using CanToolBox.Adapters.Vector;
 using CanToolBox.Adapters.Virtual;
 using CanToolBox.App.Monitor;
 using CanToolBox.App.Trace;
+using CanToolBox.App.Transmit;
 using CanToolBox.Core;
 using CanToolBox.Logging;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -32,7 +37,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private static readonly int[] AnyDataBitrates = [1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000];
 
     private readonly IFileDialogs _dialogs;
-    private readonly IBusAdapter[] _adapters = [new VirtualAdapter(), new SlcanAdapter(), new LogPlaybackAdapter()];
+    private readonly IBusAdapter[] _adapters =
+    [
+        new VirtualAdapter(), new SlcanAdapter(), new GsUsbAdapter(), new PcanAdapter(), new KvaserAdapter(), new VectorAdapter(), new LogPlaybackAdapter(),
+    ];
     private readonly FrameDispatcher _dispatcher = new();
     private readonly TraceBuffer _trace = new(1_000_000);
     private readonly MessageStatistics _stats = new();
@@ -70,7 +78,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _timer.Start();
         _filterDelay = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background, (_, _) => ApplyFilter(), Dispatcher.CurrentDispatcher);
         ReplaySpeed = ReplaySpeeds[1];
+        Transmit = new TransmitViewModel(() => _channel, text => StatusText = text);
     }
+
+    /// <summary>The transmit list at the bottom of the window.</summary>
+    public TransmitViewModel Transmit { get; }
 
     /// <summary>Raised after new rows were added, so the view can scroll to the end.</summary>
     public event EventHandler? RowsAppended;
@@ -183,7 +195,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             try
             {
-                foreach (DeviceInfo device in await adapter.EnumerateAsync())
+                // Off the UI thread: WMI, SetupAPI and vendor drivers can take a moment to answer.
+                foreach (DeviceInfo device in await Task.Run(() => adapter.EnumerateAsync().AsTask()))
                 {
                     Devices.Add(device);
                 }
@@ -195,7 +208,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         SelectedDevice = Devices.FirstOrDefault(d => $"{d.AdapterId}/{d.DeviceId}" == previous) ?? Devices.FirstOrDefault();
+        string[] missing = _adapters.Where(a => !a.IsAvailable).Select(a => a.DisplayName).ToArray();
+        AdapterNote = missing.Length == 0 ? string.Empty : $"No driver for: {string.Join(", ", missing)}";
     }
+
+    /// <summary>Which vendor drivers are missing, so their devices cannot be listed.</summary>
+    [ObservableProperty]
+    public partial string AdapterNote { get; set; } = string.Empty;
 
     partial void OnSelectedDeviceChanged(DeviceInfo? value)
     {
@@ -255,6 +274,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 ? $"Playing {Path.GetFileName(playback.Path)} at {ReplaySpeed.Label}{(ReplayLoop ? ", looping" : string.Empty)}"
                 : $"Connected: {device.DisplayName}, {Describe(config)}";
             if (channel is SlcanChannel { FirmwareVersion: { } version }) StatusText += $", firmware {version}";
+            if (channel is VectorChannel { HasInitAccess: false }) StatusText += "; another application set this channel up, so its bitrate applies";
+            Transmit.OnChannelChanged();
         }
         catch (Exception ex)
         {
@@ -482,6 +503,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _timer.Stop();
         _filterDelay.Stop();
+        Transmit.Shutdown();
         await CloseChannelAsync();
         if (_recorder is { } recorder)
         {
@@ -502,6 +524,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _config = null;
         IsConnected = false;
         _loadText = string.Empty;
+        Transmit.OnChannelChanged();
         if (channel is null) return;
         await _dispatcher.DetachAsync(channel);
         await channel.DisposeAsync();
@@ -544,6 +567,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             {
                 _lastStatsRefreshNs = now;
                 RefreshMessageRows();
+                Transmit.Refresh();
             }
         }
 

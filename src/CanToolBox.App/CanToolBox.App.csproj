@@ -5,6 +5,10 @@
     <ProjectReference Include="..\CanToolBox.Adapters.Virtual\CanToolBox.Adapters.Virtual.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Slcan\CanToolBox.Adapters.Slcan.csproj" />
     <ProjectReference Include="..\CanToolBox.Logging\CanToolBox.Logging.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Pcan\CanToolBox.Adapters.Pcan.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Kvaser\CanToolBox.Adapters.Kvaser.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Vector\CanToolBox.Adapters.Vector.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
   </ItemGroup>
 
   <ItemGroup>

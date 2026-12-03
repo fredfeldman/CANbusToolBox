@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 
 namespace CanToolBox.Core;
 
@@ -98,44 +97,7 @@ public static class FrameReplayer
 
     private static void WaitUntil(Stopwatch clock, double dueSeconds, CancellationToken ct)
     {
-        while (true)
-        {
-            double remaining = dueSeconds - clock.Elapsed.TotalSeconds;
-            if (remaining <= 0) return;
-            ct.ThrowIfCancellationRequested();
-            if (remaining > 0.002)
-            {
-                // Sleep most of the way, in slices so cancellation is noticed.
-                ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(Math.Min(remaining - 0.0015, 0.1)));
-            }
-            else
-            {
-                Thread.SpinWait(50);
-            }
-        }
-    }
-
-    /// <summary>Asks Windows for 1 ms timer resolution while a replay runs.</summary>
-    private sealed class TimerResolution : IDisposable
-    {
-        private readonly bool _raised;
-
-        private TimerResolution(bool raised) => _raised = raised;
-
-        public static TimerResolution Raise() =>
-            new(OperatingSystem.IsWindows() && TimeBeginPeriod(1) == 0);
-
-        public void Dispose()
-        {
-            if (_raised) TimeEndPeriod(1);
-        }
-
-#pragma warning disable SYSLIB1054 // LibraryImport would need unsafe code in Core for two trivial calls
-        [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")]
-        private static extern uint TimeBeginPeriod(uint milliseconds);
-
-        [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
-        private static extern uint TimeEndPeriod(uint milliseconds);
-#pragma warning restore SYSLIB1054
+        TimerResolution.WaitUntil(clock, dueSeconds, ct.WaitHandle);
+        ct.ThrowIfCancellationRequested();
     }
 }

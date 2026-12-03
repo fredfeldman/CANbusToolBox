@@ -79,6 +79,10 @@
             <StatusBarItem>
                 <TextBlock Text="{Binding BusStateText}" />
             </StatusBarItem>
+            <StatusBarItem>
+                <TextBlock Text="{Binding AdapterNote}" Foreground="Gray"
+                           ToolTip="Install the vendor's driver to use those interfaces; see the README" />
+            </StatusBarItem>
             <StatusBarItem HorizontalAlignment="Right">
                 <TextBlock Text="{Binding CountersText}" />
             </StatusBarItem>
@@ -96,53 +100,114 @@
             </TextBox>
         </DockPanel>
 
-        <TabControl>
-            <TabItem Header="Trace">
-                <DataGrid x:Name="TraceGrid" ItemsSource="{Binding Rows}"
-                          AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="False"
-                          CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
-                          GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
-                          SelectionMode="Extended" SelectionUnit="FullRow"
-                          EnableRowVirtualization="True" EnableColumnVirtualization="True"
-                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                          VirtualizingPanel.ScrollUnit="Item"
-                          FontFamily="Consolas" FontSize="12">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" MinHeight="120" />
+                <RowDefinition Height="5" />
+                <RowDefinition Height="210" MinHeight="90" />
+            </Grid.RowDefinitions>
+
+            <TabControl Grid.Row="0">
+                <TabItem Header="Trace">
+                    <DataGrid x:Name="TraceGrid" ItemsSource="{Binding Rows}"
+                              AutoGenerateColumns="False" IsReadOnly="True" CanUserSortColumns="False"
+                              CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
+                              GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
+                              SelectionMode="Extended" SelectionUnit="FullRow"
+                              EnableRowVirtualization="True" EnableColumnVirtualization="True"
+                              VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                              VirtualizingPanel.ScrollUnit="Item"
+                              FontFamily="Consolas" FontSize="12">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Time (s)" Binding="{Binding Time}" Width="110" />
+                            <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
+                            <DataGridTextColumn Header="Dir" Binding="{Binding Direction}" Width="36" />
+                            <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
+                            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="110" />
+                            <DataGridTextColumn Header="DLC" Binding="{Binding Dlc}" Width="40" />
+                            <DataGridTextColumn Header="Len" Binding="{Binding Length}" Width="40" />
+                            <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </TabItem>
+                <TabItem Header="Per ID">
+                    <DataGrid x:Name="MessageGrid" ItemsSource="{Binding MessageRows}"
+                              AutoGenerateColumns="False" IsReadOnly="True"
+                              CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
+                              GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
+                              EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True"
+                              FontFamily="Consolas" FontSize="12">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
+                            <DataGridTextColumn Header="Dir" Binding="{Binding Direction}" Width="36" />
+                            <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
+                            <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="110" />
+                            <DataGridTextColumn Header="Count" Binding="{Binding Count, StringFormat={}{0:N0}}" Width="80" />
+                            <DataGridTextColumn Header="Cycle ms" Binding="{Binding Cycle}" Width="70" />
+                            <DataGridTextColumn Header="Min" Binding="{Binding MinCycle}" Width="60" />
+                            <DataGridTextColumn Header="Max" Binding="{Binding MaxCycle}" Width="60" />
+                            <DataGridTextColumn Header="Avg" Binding="{Binding AverageCycle}" Width="60" />
+                            <DataGridTextColumn Header="Last (s)" Binding="{Binding LastTime}" Width="100" />
+                            <DataGridTextColumn Header="Changed (s)" Binding="{Binding DataChanged}" Width="100" />
+                            <DataGridTextColumn Header="DLC" Binding="{Binding Dlc}" Width="40" />
+                            <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="*" />
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </TabItem>
+            </TabControl>
+
+            <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeBehavior="PreviousAndNext" Background="#FFE0E0E0" />
+
+            <DockPanel Grid.Row="2" DataContext="{Binding Transmit}">
+                <ToolBar DockPanel.Dock="Top">
+                    <TextBlock Style="{StaticResource Label}" FontWeight="SemiBold" Text="Transmit" />
+                    <Button Content="Add" Padding="8,2" Command="{Binding AddCommand}" />
+                    <Button Content="Remove" Padding="8,2" Command="{Binding RemoveCommand}" />
+                    <Button Content="↑" ToolTip="Move up" Padding="6,2" Command="{Binding MoveUpCommand}" />
+                    <Button Content="↓" ToolTip="Move down" Padding="6,2" Command="{Binding MoveDownCommand}" />
+                    <Separator />
+                    <Button Content="Send selected" Padding="8,2" Command="{Binding SendSelectedCommand}"
+                            ToolTip="Send the selected row once (Burst copies)" />
+                    <Button Content="{Binding CyclicButtonText}" Padding="8,2" Command="{Binding ToggleCyclicCommand}"
+                            ToolTip="Send every ticked row on its own cycle" />
+                    <Separator />
+                    <Button Content="{Binding SequenceButtonText}" Padding="8,2" Command="{Binding ToggleSequenceCommand}"
+                            ToolTip="Send the ticked rows top to bottom, pausing each row's time after it" />
+                    <TextBlock Style="{StaticResource Label}" Text="Repeat" />
+                    <TextBox Width="45" VerticalContentAlignment="Center" AutomationProperties.Name="Sequence repeat"
+                             Text="{Binding SequenceRepeat, UpdateSourceTrigger=PropertyChanged}"
+                             ToolTip="How many times the sequence runs; 0 = until stopped" />
+                    <TextBlock Style="{StaticResource Label}" Foreground="Gray" Text="(0 = until stopped)" />
+                </ToolBar>
+                <DataGrid x:Name="TransmitGrid" ItemsSource="{Binding Items}" SelectedItem="{Binding SelectedItem}"
+                          AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" CanUserSortColumns="False"
+                          HeadersVisibility="Column" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#FFEAEAEA"
+                          SelectionMode="Single" FontSize="12">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Time (s)" Binding="{Binding Time}" Width="110" />
-                        <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
-                        <DataGridTextColumn Header="Dir" Binding="{Binding Direction}" Width="36" />
-                        <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
-                        <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="110" />
-                        <DataGridTextColumn Header="DLC" Binding="{Binding Dlc}" Width="40" />
-                        <DataGridTextColumn Header="Len" Binding="{Binding Length}" Width="40" />
-                        <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="*" />
+                        <DataGridCheckBoxColumn Header="On" Width="34"
+                                                Binding="{Binding Enabled, UpdateSourceTrigger=PropertyChanged}" />
+                        <DataGridTextColumn Header="Frame (cansend syntax)" Width="280"
+                                            Binding="{Binding FrameText, UpdateSourceTrigger=PropertyChanged}">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="FontFamily" Value="Consolas" />
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
+                        <DataGridTextColumn Header="Cycle / delay ms" Width="105" Binding="{Binding CycleMs}" />
+                        <DataGridTextColumn Header="Burst" Width="50" Binding="{Binding Burst}" />
+                        <DataGridTextColumn Header="Sent" Width="80" IsReadOnly="True" Binding="{Binding Sent, StringFormat={}{0:N0}}" />
+                        <DataGridTextColumn Header="Comment" Width="200" Binding="{Binding Comment}" />
+                        <DataGridTextColumn Header="Problem" Width="*" IsReadOnly="True" Binding="{Binding Problem}">
+                            <DataGridTextColumn.ElementStyle>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="Firebrick" />
+                                </Style>
+                            </DataGridTextColumn.ElementStyle>
+                        </DataGridTextColumn>
                     </DataGrid.Columns>
                 </DataGrid>
-            </TabItem>
-            <TabItem Header="Per ID">
-                <DataGrid x:Name="MessageGrid" ItemsSource="{Binding MessageRows}"
-                          AutoGenerateColumns="False" IsReadOnly="True"
-                          CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
-                          GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
-                          EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True"
-                          FontFamily="Consolas" FontSize="12">
-                    <DataGrid.Columns>
-                        <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
-                        <DataGridTextColumn Header="Dir" Binding="{Binding Direction}" Width="36" />
-                        <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
-                        <DataGridTextColumn Header="Type" Binding="{Binding Type}" Width="110" />
-                        <DataGridTextColumn Header="Count" Binding="{Binding Count, StringFormat={}{0:N0}}" Width="80" />
-                        <DataGridTextColumn Header="Cycle ms" Binding="{Binding Cycle}" Width="70" />
-                        <DataGridTextColumn Header="Min" Binding="{Binding MinCycle}" Width="60" />
-                        <DataGridTextColumn Header="Max" Binding="{Binding MaxCycle}" Width="60" />
-                        <DataGridTextColumn Header="Avg" Binding="{Binding AverageCycle}" Width="60" />
-                        <DataGridTextColumn Header="Last (s)" Binding="{Binding LastTime}" Width="100" />
-                        <DataGridTextColumn Header="Changed (s)" Binding="{Binding DataChanged}" Width="100" />
-                        <DataGridTextColumn Header="DLC" Binding="{Binding Dlc}" Width="40" />
-                        <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="*" />
-                    </DataGrid.Columns>
-                </DataGrid>
-            </TabItem>
-        </TabControl>
+            </DockPanel>
+        </Grid>
     </DockPanel>
 </Window>
