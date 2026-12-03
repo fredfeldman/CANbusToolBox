@@ -1,0 +1,144 @@
+using System.Globalization;
+using System.Reflection;
+using CanToolBox.Core;
+using CanToolBox.Dbc;
+
+namespace CanToolBox.Scripting;
+
+/// <summary>
+/// What a script can use, without a prefix: <c>Send(...)</c>, <c>OnFrame(...)</c>, <c>Every(...)</c> and so on.
+/// Everything runs on the script's own thread, one thing at a time.
+/// </summary>
+public class ScriptApi
+{
+    private readonly ScriptRunner _runner;
+
+    internal ScriptApi(ScriptRunner runner) => _runner = runner;
+
+    /// <summary>Cancelled when the script is stopped; pass it to long waits.</summary>
+    public CancellationToken Stopping => _runner.Stopping;
+
+    /// <summary>Seconds since the script started.</summary>
+    public double Now => _runner.Loop.Now;
+
+    /// <summary>Whether a bus is connected, so <see cref="Send(CanFrame)"/> has somewhere to go.</summary>
+    public bool IsConnected => _runner.Host.Channel is not null;
+
+    /// <summary>The loaded DBC files.</summary>
+    public DbcSet Dbc => _runner.Host.Dbc;
+
+    /// <summary>Writes a line to the script console.</summary>
+    public void Print(object? value) => _runner.Write(ScriptOutputKind.Print, Convert.ToString(value, CultureInfo.InvariantCulture) ?? "null");
+
+    /// <summary>Queues a frame for sending. Frames go out in the order they were queued.</summary>
+    public void Send(CanFrame frame) => _runner.Enqueue(frame);
+
+    /// <summary>Sends a frame written as for cansend, such as <c>"123#DEADBEEF"</c> or <c>"18FEF100#FF"</c>.</summary>
+    public void Send(string frameText)
+    {
+        if (!CandumpText.TryParse(frameText, out CanFrame? frame, out string? error)) throw new FormatException($"'{frameText}': {error}");
+        _runner.Enqueue(frame);
+    }
+
+    public void Send(SignalMessage message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        _runner.Enqueue(message.ToFrame());
+    }
+
+    /// <summary>
+    /// Sends a DBC message with some signals set and the rest at their start values:
+    /// <c>Send("VehicleSpeed", new { Speed = 50, Gear = 3 })</c>.
+    /// </summary>
+    public void Send(string messageName, object values)
+    {
+        SignalMessage m = Message(messageName);
+        foreach ((string name, double value) in Values(values)) m[name] = value;
+        _runner.Enqueue(m.ToFrame());
+    }
+
+    /// <summary>Sends a frame and waits until the adapter has taken it.</summary>
+    public Task SendAsync(CanFrame frame) => _runner.SendNowAsync(frame);
+
+    /// <summary>A DBC message to fill in and send, starting from its signals' start values.</summary>
+    public SignalMessage Message(string name)
+    {
+        DbcMessage m = FindMessage(name);
+        return SignalMessage.Build(m);
+    }
+
+    /// <summary>Calls <paramref name="handler"/> for every frame received.</summary>
+    public void OnFrame(Action<CanFrame> handler) => _runner.AddHandler(null, null, handler);
+
+    /// <summary>Calls <paramref name="handler"/> for frames with this ID (11- or 29-bit).</summary>
+    public void OnFrame(uint id, Action<CanFrame> handler) => _runner.AddHandler(id, null, handler);
+
+    /// <summary>Calls <paramref name="handler"/> for every received frame of a DBC message, decoded.</summary>
+    public void OnMessage(string name, Action<SignalMessage> handler)
+    {
+        DbcMessage m = FindMessage(name);
+        _runner.AddHandler(null, m, f => handler(SignalMessage.Received(m, f)));
+    }
+
+    /// <summary>
+    /// The latest received value of a signal, as <c>"Message.Signal"</c> or just <c>"Signal"</c>;
+    /// null when it has not been received yet.
+    /// </summary>
+    public double? Signal(string name) => _runner.LatestSignal(name);
+
+    /// <summary>Runs <paramref name="action"/> every <paramref name="milliseconds"/> until the script stops or the timer is cancelled.</summary>
+    public ScriptTimer Every(double milliseconds, Action action)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(milliseconds, 0.1);
+        return _runner.Loop.AddTimer(milliseconds / 1000, milliseconds / 1000, action);
+    }
+
+    /// <summary>Runs <paramref name="action"/> once, after <paramref name="milliseconds"/>.</summary>
+    public ScriptTimer After(double milliseconds, Action action) => _runner.Loop.AddTimer(Math.Max(0, milliseconds) / 1000, 0, action);
+
+    /// <summary>Waits without blocking the script's handlers and timers: <c>await Delay(100);</c></summary>
+    public Task Delay(double milliseconds)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.None);
+        CancellationTokenRegistration registration = default;
+        ScriptTimer timer = After(milliseconds, () =>
+        {
+            registration.Dispose();
+            done.TrySetResult();
+        });
+        registration = Stopping.Register(() =>
+        {
+            timer.Cancel();
+            done.TrySetCanceled(Stopping);
+        });
+        return done.Task;
+    }
+
+    /// <summary>Ends the script after the current handler.</summary>
+    public void Stop() => _runner.StopFromScript();
+
+    private DbcMessage FindMessage(string name)
+    {
+        if (Dbc.IsEmpty) throw new InvalidOperationException("No DBC is loaded; load one with DBC… first.");
+        foreach (DbcDatabase db in Dbc.Databases)
+        {
+            if (db.FindByName(name) is { } m) return m;
+        }
+
+        throw new KeyNotFoundException($"No DBC message is called '{name}'.");
+    }
+
+    private static IEnumerable<(string Name, double Value)> Values(object values)
+    {
+        if (values is IEnumerable<KeyValuePair<string, double>> pairs)
+        {
+            foreach (KeyValuePair<string, double> kv in pairs) yield return (kv.Key, kv.Value);
+            yield break;
+        }
+
+        foreach (PropertyInfo p in values.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            yield return (p.Name, Convert.ToDouble(p.GetValue(values), CultureInfo.InvariantCulture));
+        }
+    }
+}

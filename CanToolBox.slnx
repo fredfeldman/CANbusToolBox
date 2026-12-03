@@ -10,6 +10,7 @@
     <Project Path="src/CanToolBox.Core/CanToolBox.Core.csproj" />
     <Project Path="src/CanToolBox.Dbc/CanToolBox.Dbc.csproj" />
     <Project Path="src/CanToolBox.Logging/CanToolBox.Logging.csproj" />
+    <Project Path="src/CanToolBox.Scripting/CanToolBox.Scripting.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/CanToolBox.Tests/CanToolBox.Tests.csproj" />

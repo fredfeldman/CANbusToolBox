@@ -10,6 +10,7 @@
     <ProjectReference Include="..\CanToolBox.Adapters.Vector\CanToolBox.Adapters.Vector.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
     <ProjectReference Include="..\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
+    <ProjectReference Include="..\CanToolBox.Scripting\CanToolBox.Scripting.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -17,6 +18,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
   </ItemGroup>
 

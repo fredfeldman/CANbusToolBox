@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Input;
+using CanToolBox.App.Scripts;
 using CanToolBox.Logging;
 using Microsoft.Win32;
 
@@ -26,6 +28,52 @@ public partial class MainWindow : Window, IFileDialogs
         {
             if (PlotTab.IsSelected) Plot.InvalidateVisual();
         };
+        WireScriptEditor(_viewModel.Scripts);
+    }
+
+    /// <summary>AvalonEdit's text is not a bindable property, so the editor and the view model are kept in step here.</summary>
+    private void WireScriptEditor(ScriptsViewModel scripts)
+    {
+        ScriptEditor.Text = scripts.EditorText;
+        ScriptEditor.TextChanged += (_, _) =>
+        {
+            if (scripts.EditorText != ScriptEditor.Text) scripts.EditorText = ScriptEditor.Text;
+        };
+        scripts.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(ScriptsViewModel.EditorText) && ScriptEditor.Text != scripts.EditorText)
+            {
+                ScriptEditor.Text = scripts.EditorText;
+            }
+        };
+        scripts.GoToLineRequested += (_, line) =>
+        {
+            if (line < 1 || line > ScriptEditor.Document.LineCount) return;
+            ScriptEditor.TextArea.Caret.Line = line;
+            ScriptEditor.TextArea.Caret.Column = 1;
+            ScriptEditor.ScrollToLine(line);
+            ScriptEditor.Focus();
+        };
+        scripts.LinesAdded += (_, _) =>
+        {
+            if (scripts.ConsoleLines.Count > 0) ConsoleList.ScrollIntoView(scripts.ConsoleLines[^1]);
+        };
+        ScriptEditor.InputBindings.Add(new KeyBinding(scripts.SaveCommand, Key.S, ModifierKeys.Control));
+        ScriptEditor.InputBindings.Add(new KeyBinding(scripts.RunCommand, Key.F5, ModifierKeys.None));
+        ScriptEditor.InputBindings.Add(new KeyBinding(scripts.StopCommand, Key.F5, ModifierKeys.Shift));
+    }
+
+    private void OnConsoleKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key is not (Key.Up or Key.Down)) return;
+        _viewModel.Scripts.BrowseHistory(e.Key == Key.Up ? -1 : 1);
+        ConsoleInputBox.CaretIndex = ConsoleInputBox.Text.Length;
+        e.Handled = true;
+    }
+
+    private void OnConsoleDoubleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (ConsoleList.SelectedItem is ConsoleLine line) _viewModel.Scripts.GoToLine(line);
     }
 
     public string? PickLogToOpen(string title)

@@ -5,6 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:CanToolBox.App"
         xmlns:signals="clr-namespace:CanToolBox.App.Signals"
+        xmlns:avalon="http://icsharpcode.net/sharpdevelop/avalonedit"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
         Title="CANbus Tool Box" Height="760" Width="1280"
@@ -204,6 +205,108 @@
                         <signals:SignalPlot x:Name="Plot" Signals="{Binding PlottedSignals}" WindowSeconds="{Binding PlotWindow.Seconds}"
                                             EndNs="{Binding PlotEndNs}" TimeBaseNs="{Binding TimeBaseNs}" />
                     </DockPanel>
+                </TabItem>
+                <TabItem Header="Scripts" DataContext="{Binding Scripts}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="230" MinWidth="120" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" MinHeight="80" />
+                            <RowDefinition Height="5" />
+                            <RowDefinition Height="170" MinHeight="60" />
+                        </Grid.RowDefinitions>
+
+                        <DockPanel Grid.Row="0" Grid.Column="0">
+                            <ToolBar DockPanel.Dock="Top">
+                                <Button Content="New" Padding="6,2" Command="{Binding NewCommand}" />
+                                <Button Content="Delete" Padding="6,2" Command="{Binding DeleteCommand}" ToolTip="Move the script to the recycle bin" />
+                                <Button Content="Stop all" Padding="6,2" Command="{Binding StopAllCommand}" />
+                            </ToolBar>
+                            <TextBlock DockPanel.Dock="Bottom" Margin="4,2" Foreground="Gray" TextWrapping="Wrap" FontSize="11"
+                                       Text="{Binding LibraryFolder}" ToolTip="The scripts are .csx files in this folder" />
+                            <ListBox x:Name="ScriptList" ItemsSource="{Binding Scripts}" SelectedItem="{Binding SelectedScript}"
+                                     AutomationProperties.Name="Script library">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="●" Foreground="ForestGreen" Margin="0,0,4,0"
+                                                       Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}" />
+                                            <TextBlock Text="{Binding Name}" />
+                                            <TextBlock Text="{Binding StateText}" Foreground="Gray" Margin="6,0,0,0" />
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+
+                        <GridSplitter Grid.Row="0" Grid.Column="1" Grid.RowSpan="3" HorizontalAlignment="Stretch" Background="#FFE0E0E0" />
+
+                        <DockPanel Grid.Row="0" Grid.Column="2">
+                            <ToolBar DockPanel.Dock="Top">
+                                <TextBox Width="200" VerticalContentAlignment="Center" AutomationProperties.Name="Script name"
+                                         Text="{Binding NameText, UpdateSourceTrigger=PropertyChanged}" />
+                                <Button Content="Rename" Padding="6,2" Command="{Binding RenameCommand}" />
+                                <Button Content="Save" Padding="6,2" Command="{Binding SaveCommand}" ToolTip="Ctrl+S; scripts are also saved when you run them or pick another" />
+                                <Separator />
+                                <Button Content="Check" Padding="6,2" Command="{Binding CheckCommand}" ToolTip="Compile without running" />
+                                <Button Content="▶ Run" Padding="8,2" Command="{Binding RunCommand}" ToolTip="F5" />
+                                <Button Content="■ Stop" Padding="8,2" Command="{Binding StopCommand}" ToolTip="Shift+F5" />
+                                <TextBlock Style="{StaticResource Label}" Text="{Binding RunningText}" Foreground="ForestGreen" />
+                                <TextBlock Style="{StaticResource Label}" Text="● unsaved" Foreground="DarkOrange"
+                                           Visibility="{Binding IsDirty, Converter={StaticResource BoolToVisibility}}" />
+                            </ToolBar>
+                            <avalon:TextEditor x:Name="ScriptEditor" FontFamily="Consolas" FontSize="13" ShowLineNumbers="True"
+                                               SyntaxHighlighting="C#" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                               AutomationProperties.Name="Script editor" />
+                        </DockPanel>
+
+                        <GridSplitter Grid.Row="1" Grid.Column="2" HorizontalAlignment="Stretch" VerticalAlignment="Stretch"
+                                      ResizeBehavior="PreviousAndNext" Background="#FFE0E0E0" />
+
+                        <DockPanel Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3">
+                            <DockPanel DockPanel.Dock="Bottom">
+                                <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" Text="C# &gt;" FontFamily="Consolas" />
+                                <Button DockPanel.Dock="Right" Content="Reset" Padding="6,1" Command="{Binding ResetConsoleCommand}"
+                                        ToolTip="Forget the console's variables and handlers" />
+                                <Button DockPanel.Dock="Right" Content="Clear" Padding="6,1" Command="{Binding ClearConsoleCommand}" />
+                                <TextBox x:Name="ConsoleInputBox" FontFamily="Consolas" VerticalContentAlignment="Center"
+                                         AutomationProperties.Name="Console input"
+                                         ToolTip="Runs C# right away; variables stay between lines. Try Send(&quot;123#11&quot;) or Signal(&quot;Speed&quot;). Up and Down recall earlier lines."
+                                         Text="{Binding ConsoleInput, UpdateSourceTrigger=PropertyChanged}" PreviewKeyDown="OnConsoleKeyDown">
+                                    <TextBox.InputBindings>
+                                        <KeyBinding Key="Enter" Command="{Binding EvaluateCommand}" />
+                                    </TextBox.InputBindings>
+                                </TextBox>
+                            </DockPanel>
+                            <ListBox x:Name="ConsoleList" ItemsSource="{Binding ConsoleLines}" FontFamily="Consolas" FontSize="12"
+                                     AutomationProperties.Name="Script console" MouseDoubleClick="OnConsoleDoubleClick"
+                                     VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                                     ToolTip="Double-click an error to go to its line">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal">
+                                            <TextBlock Text="{Binding Time}" Foreground="Gray" Margin="0,0,8,0" />
+                                            <TextBlock Text="{Binding Script}" Foreground="SteelBlue" Margin="0,0,8,0" />
+                                            <TextBlock Text="{Binding Text}">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsError}" Value="True">
+                                                                <Setter Property="Foreground" Value="Firebrick" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </StackPanel>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </DockPanel>
+                    </Grid>
                 </TabItem>
             </TabControl>
 

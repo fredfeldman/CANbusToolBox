@@ -70,6 +70,41 @@ The panel under the trace keeps a list of frames to send, written in the send bo
 - **▶ Start cyclic** sends every ticked row on its own cycle, in ms. Editing a row's frame while it runs changes what goes out on the next cycle.
 - **▶ Run sequence** sends the ticked rows in list order. Each row's time is the pause after it. **Repeat** sets how many times the sequence runs; 0 means until stopped.
 
+## Scripts
+
+The **Scripts** tab runs C# scripts against the connected bus. Scripts are `.csx` files in `Documents\CANbusToolBox\Scripts`; six examples are added the first time. Pick one and press **▶ Run** (F5); several can run at once. **■ Stop** (Shift+F5) stops the selected one. The console below shows what scripts print and their errors; double-click an error to jump to its line. The **C# >** line runs code right away and keeps variables between lines, for example `Send("123#11")` or `Signal("Speed")`.
+
+```csharp
+// Answer a request, using a DBC for the reply
+OnFrame(0x7DF, request => Send("VehicleSpeed", new { Speed = 50, Gear = 3 }));
+
+// Send a message every 10 ms with a counter and a checksum
+var engine = Message("EngineData");
+int counter = 0;
+Every(10, () =>
+{
+    engine["EngineSpeed"] = 2000 + 1000 * Math.Sin(Now);
+    engine["AliveCounter"] = counter++ & 0x0F;
+    engine.Data[7] = (byte)(engine.Data.Take(7).Sum(b => b) ^ 0xFF);
+    Send(engine);
+});
+```
+
+| Member | What it does |
+|---|---|
+| `Print(value)` | Writes to the console |
+| `Send(frame)`, `Send("123#11")`, `Send(message)`, `Send("Name", new { Signal = 1 })` | Queues a frame; frames go out in order |
+| `await SendAsync(frame)` | Sends and waits until the adapter has it |
+| `Message("Name")` | A DBC message to fill in: `m["Signal"] = 1.5`, `m.Data[7] = …`, `m.Id = …` |
+| `OnFrame(handler)`, `OnFrame(0x123, handler)` | Called for received frames (not the ones you send) |
+| `OnMessage("Name", m => …)` | Called with the decoded message: `m["Signal"]`, `m.Has(…)`, `m.Text(…)` |
+| `Signal("Message.Signal")` | The latest value received, or null |
+| `Every(ms, action)`, `After(ms, action)` | Timers; `.Cancel()` stops one |
+| `await Delay(ms)` | Waits without blocking handlers and timers |
+| `Now`, `Stopping`, `Stop()`, `IsConnected`, `Dbc` | Seconds since start, a token cancelled on stop, stop yourself, bus state, the DBC files |
+
+A script ends when its code has run and it has no handlers or timers left, when it calls `Stop()`, when you stop it, or when it throws. A loop with no `await` in it cannot be stopped until the app closes.
+
 ## Supported hardware
 
 | Adapter | How it is found | Notes |
@@ -97,6 +132,7 @@ The PEAK, Kvaser, Vector and gs_usb adapters have not yet been tested with real 
 | `src/CanToolBox.Adapters.Kvaser` | Kvaser CANlib |
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
 | `src/CanToolBox.Dbc` | DBC parser, signal decoding and encoding, signal history for plots |
+| `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `tests/CanToolBox.Tests` | xUnit tests |
