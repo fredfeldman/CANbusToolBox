@@ -8,7 +8,7 @@
         xmlns:avalon="http://icsharpcode.net/sharpdevelop/avalonedit"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
-        Title="CANbus Tool Box" Height="760" Width="1280"
+        Title="CANbus Tool Box" Icon="/Assets/app.ico" Height="760" Width="1280"
         Loaded="OnLoaded" Closing="OnClosing">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
