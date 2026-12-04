@@ -148,8 +148,8 @@ public partial class MainWindow : Window, IFileDialogs
         string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");
         var dialog = new OpenFileDialog
         {
-            Title = "Load a DBC file",
-            Filter = "DBC files (*.dbc)|*.dbc|All files (*.*)|*.*",
+            Title = "Load a DBC or LDF file",
+            Filter = "CAN and LIN databases (*.dbc;*.ldf)|*.dbc;*.ldf|DBC files (*.dbc)|*.dbc|LIN description files (*.ldf)|*.ldf|All files (*.*)|*.*",
             CheckFileExists = true,
             InitialDirectory = System.IO.Directory.Exists(samples) ? samples : string.Empty,
         };

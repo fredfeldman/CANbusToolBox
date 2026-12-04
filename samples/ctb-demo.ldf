@@ -1,0 +1,144 @@
+/* The LIN cluster of the "Virtual: LIN demo" device in CANbus Tool Box:
+   a body master, a rain/light sensor (LIN 2.1) and a switch panel (LIN 1.3, classic checksum). */
+
+LIN_description_file;
+LIN_protocol_version = "2.1";
+LIN_language_version = "2.1";
+LIN_speed = 19.2 kbps;
+Channel_name = "CTB demo";
+
+Nodes {
+  Master: BodyMaster, 5 ms, 0.1 ms;
+  Slaves: RainLightSensor, SwitchPanel;
+}
+
+Signals {
+  LightOn: 1, 0, BodyMaster, RainLightSensor;
+  Brightness: 8, 50, BodyMaster, RainLightSensor;
+  Rain: 8, 0, RainLightSensor, BodyMaster;
+  AmbientLight: 8, 0, RainLightSensor, BodyMaster;
+  SensorCounter: 8, 0, RainLightSensor, BodyMaster;
+  SensorStatus: 8, 0, RainLightSensor, BodyMaster;
+  Switch1: 1, 0, SwitchPanel, BodyMaster;
+  Switch2: 1, 0, SwitchPanel, BodyMaster;
+  Switch3: 1, 0, SwitchPanel, BodyMaster;
+  Switch4: 1, 0, SwitchPanel, BodyMaster;
+  SwitchCounter: 8, 0, SwitchPanel, BodyMaster;
+}
+
+Diagnostic_signals {
+  MasterReqB0: 8, 0;
+  MasterReqB1: 8, 0;
+  MasterReqB2: 8, 0;
+  MasterReqB3: 8, 0;
+  MasterReqB4: 8, 0;
+  MasterReqB5: 8, 0;
+  MasterReqB6: 8, 0;
+  MasterReqB7: 8, 0;
+  SlaveRespB0: 8, 0;
+  SlaveRespB1: 8, 0;
+  SlaveRespB2: 8, 0;
+  SlaveRespB3: 8, 0;
+  SlaveRespB4: 8, 0;
+  SlaveRespB5: 8, 0;
+  SlaveRespB6: 8, 0;
+  SlaveRespB7: 8, 0;
+}
+
+Frames {
+  LightCommand: 0x10, BodyMaster, 2 {
+    LightOn, 0;
+    Brightness, 8;
+  }
+  SensorData: 0x20, RainLightSensor, 4 {
+    Rain, 0;
+    AmbientLight, 8;
+    SensorCounter, 16;
+    SensorStatus, 24;
+  }
+  SwitchState: 0x21, SwitchPanel, 2 {
+    Switch1, 0;
+    Switch2, 1;
+    Switch3, 2;
+    Switch4, 3;
+    SwitchCounter, 8;
+  }
+}
+
+Diagnostic_frames {
+  MasterReq: 0x3c {
+    MasterReqB0, 0; MasterReqB1, 8; MasterReqB2, 16; MasterReqB3, 24;
+    MasterReqB4, 32; MasterReqB5, 40; MasterReqB6, 48; MasterReqB7, 56;
+  }
+  SlaveResp: 0x3d {
+    SlaveRespB0, 0; SlaveRespB1, 8; SlaveRespB2, 16; SlaveRespB3, 24;
+    SlaveRespB4, 32; SlaveRespB5, 40; SlaveRespB6, 48; SlaveRespB7, 56;
+  }
+}
+
+Node_attributes {
+  RainLightSensor {
+    LIN_protocol = "2.1";
+    configured_NAD = 0x0A;
+    initial_NAD = 0x0A;
+    product_id = 0x7FFF, 0x0020, 1;
+    response_error = SensorStatus;
+    P2_min = 50 ms;
+    ST_min = 0 ms;
+    N_As_timeout = 1000 ms;
+    N_Cr_timeout = 1000 ms;
+    configurable_frames {
+      SensorData;
+    }
+  }
+  SwitchPanel {
+    LIN_protocol = "1.3";
+    configured_NAD = 0x0B;
+  }
+}
+
+Schedule_tables {
+  Normal {
+    LightCommand delay 30 ms;
+    SensorData delay 30 ms;
+    SwitchState delay 30 ms;
+  }
+  ReadSensorId {
+    FreeFormat { 0x0A, 0x06, 0xB2, 0x00, 0xFF, 0x7F, 0xFF, 0xFF } delay 20 ms;
+    SlaveResp delay 20 ms;
+  }
+}
+
+Signal_encoding_types {
+  OnOff {
+    logical_value, 0, "off";
+    logical_value, 1, "on";
+  }
+  Percent {
+    physical_value, 0, 200, 0.5, 0, "%";
+    logical_value, 255, "not available";
+  }
+  RainPercent {
+    physical_value, 0, 100, 1, 0, "%";
+  }
+  Lux {
+    physical_value, 0, 254, 4, 0, "lx";
+    logical_value, 255, "error";
+  }
+  Count {
+    physical_value, 0, 255, 1, 0, "";
+  }
+  Status {
+    logical_value, 0, "ok";
+    logical_value, 1, "response error";
+  }
+}
+
+Signal_representation {
+  OnOff: LightOn, Switch1, Switch2, Switch3, Switch4;
+  Percent: Brightness;
+  RainPercent: Rain;
+  Lux: AmbientLight;
+  Count: SensorCounter, SwitchCounter;
+  Status: SensorStatus;
+}

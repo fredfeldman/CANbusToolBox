@@ -129,12 +129,70 @@ public sealed partial class TransmitViewModel : ObservableObject
     [ObservableProperty]
     public partial bool HasSignalEdits { get; set; }
 
+    /// <summary>Schedule tables of the loaded LDF files, for "Add schedule".</summary>
+    public ObservableCollection<LinScheduleTable> LinSchedules { get; } = [];
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(AddScheduleCommand))]
+    [NotifyPropertyChangedFor(nameof(HasLinSchedules))]
+    public partial LinScheduleTable? SelectedSchedule { get; set; }
+
+    public bool HasLinSchedules => LinSchedules.Count > 0;
+
     public void OnDbcChanged()
     {
         DbcMessages.Clear();
         foreach (DbcMessage m in _dbc.Messages.OrderBy(m => m.Name, StringComparer.OrdinalIgnoreCase)) DbcMessages.Add(m);
         SelectedDbcMessage = DbcMessages.FirstOrDefault();
+        LinSchedules.Clear();
+        foreach (LinScheduleTable t in _dbc.Databases.SelectMany(d => d.LinSchedules)) LinSchedules.Add(t);
+        SelectedSchedule = LinSchedules.FirstOrDefault();
+        OnPropertyChanged(nameof(HasLinSchedules));
         RebuildSignalEdits();
+    }
+
+    private bool HasSchedule() => SelectedSchedule is not null;
+
+    /// <summary>Why <paramref name="frame"/> cannot go on <paramref name="channel"/>'s bus, or null when it can.</summary>
+    private static string? WrongBus(IBusChannel channel, CanFrame frame) => (frame.IsLin, channel.Device.Capabilities.IsLin) switch
+    {
+        (true, false) => "A LIN frame; this is a CAN bus.",
+        (false, true) => "A CAN frame; this is a LIN bus.",
+        _ => null,
+    };
+
+    /// <summary>
+    /// Adds one row per slot of an LDF schedule table: the whole frame where the master publishes it, a header
+    /// where a slave answers, and the slot time as the delay. Run them with "Run sequence", Repeat 0.
+    /// </summary>
+    [RelayCommand(CanExecute = nameof(HasSchedule))]
+    private void AddSchedule()
+    {
+        LinScheduleTable table = SelectedSchedule!;
+        int at = SelectedItem is null ? Items.Count : Items.IndexOf(SelectedItem) + 1;
+        int added = 0;
+        var skipped = new List<string>();
+        foreach (LinScheduleEntry e in table.Entries)
+        {
+            if (e.Frame is not { } frame)
+            {
+                skipped.Add(e.Command);
+                continue;
+            }
+
+            Items.Insert(at + added, new TransmitItem
+            {
+                FrameText = CandumpText.Format(frame),
+                CycleMs = e.DelayMs,
+                Comment = $"{table.Name}: {e.Command}" + (frame.IsRemote ? " (header; a slave answers)" : string.Empty),
+            });
+            added++;
+        }
+
+        if (added > 0) SelectedItem = Items[at];
+        SequenceRepeat = 0;
+        _report($"Added {added} slots of {table.Name} ({table.CycleMs:0.#} ms a pass); press Run sequence to run it as the LIN master"
+            + (skipped.Count > 0 ? $". Left out: {string.Join(", ", skipped)}" : string.Empty));
     }
 
     private bool HasDbcMessage() => SelectedDbcMessage is not null;
@@ -184,7 +242,7 @@ public sealed partial class TransmitViewModel : ObservableObject
                 SignalEdits.Add(row);
             }
 
-            SignalEditTitle = $"{m.Name} ({(m.IsExtended ? m.Id.ToString("X8", CultureInfo.InvariantCulture) : m.Id.ToString("X3", CultureInfo.InvariantCulture))})";
+            SignalEditTitle = $"{m.Name} ({m.IdText})";
         }
         else
         {
@@ -378,9 +436,16 @@ public sealed partial class TransmitViewModel : ObservableObject
 
         if (_periodic is null) return;
         int started = 0;
+        IBusChannel? channel = _channel();
         foreach (TransmitItem item in Items.Where(i => i.Enabled))
         {
             if (!item.TryGetFrame(out CanFrame frame)) continue;
+            if (channel is not null && WrongBus(channel, frame) is { } wrong)
+            {
+                item.Problem = wrong;
+                continue;
+            }
+
             if (item.CycleMs < 0.1)
             {
                 item.Problem = "Set a cycle time to send it cyclically.";
@@ -408,15 +473,25 @@ public sealed partial class TransmitViewModel : ObservableObject
 
         if (_channel() is not { } channel) return;
         var steps = new List<SequenceStep>();
+        int leftOut = 0;
         foreach (TransmitItem item in Items.Where(i => i.Enabled))
         {
             if (!item.TryGetFrame(out CanFrame frame)) return;
+            if (WrongBus(channel, frame) is { } wrong)
+            {
+                // A list often holds CAN and LIN rows; run the ones this bus can carry.
+                item.Problem = wrong;
+                leftOut++;
+                continue;
+            }
+
+            item.Problem = string.Empty;
             steps.Add(new SequenceStep(frame, TimeSpan.FromMilliseconds(Math.Max(0, item.CycleMs)), Math.Max(1, item.Burst)));
         }
 
         if (steps.Count == 0)
         {
-            _report("Nothing to send: tick at least one row.");
+            _report(leftOut > 0 ? "Nothing to send: none of the ticked rows suit this bus." : "Nothing to send: tick at least one row.");
             return;
         }
 
@@ -424,7 +499,7 @@ public sealed partial class TransmitViewModel : ObservableObject
         _sequence = cts;
         IsSequenceRunning = true;
         string runs = SequenceRepeat == 0 ? "until stopped" : $"{SequenceRepeat} time(s)";
-        _report($"Running a sequence of {steps.Count} step(s) {runs}");
+        _report($"Running a sequence of {steps.Count} step(s) {runs}" + (leftOut > 0 ? $"; {leftOut} ticked row(s) left out (wrong kind of bus)" : string.Empty));
         try
         {
             long sent = await TransmitSequence.RunAsync(steps, SequenceRepeat, channel.SendAsync, cts.Token);

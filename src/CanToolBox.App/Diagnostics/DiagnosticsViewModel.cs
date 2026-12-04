@@ -91,6 +91,26 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     [ObservableProperty]
     public partial bool UseFd { get; set; }
 
+    public IReadOnlyList<IsoTpAddressing> AddressingModes { get; } = [IsoTpAddressing.Normal, IsoTpAddressing.Extended, IsoTpAddressing.Mixed];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UsesAddressBytes), nameof(TargetAddressLabel), nameof(UsesSourceAddress))]
+    public partial IsoTpAddressing Addressing { get; set; }
+
+    /// <summary>The ECU's address (extended) or the address extension (mixed), hex.</summary>
+    [ObservableProperty]
+    public partial string TargetAddressText { get; set; } = "40";
+
+    /// <summary>Our own address in extended addressing, hex.</summary>
+    [ObservableProperty]
+    public partial string TesterAddressText { get; set; } = "F1";
+
+    public bool UsesAddressBytes => Addressing != IsoTpAddressing.Normal;
+
+    public bool UsesSourceAddress => Addressing == IsoTpAddressing.Extended;
+
+    public string TargetAddressLabel => Addressing == IsoTpAddressing.Mixed ? "AE" : "ECU addr.";
+
     [ObservableProperty]
     public partial string BlockSizeText { get; set; } = "0";
 
@@ -617,6 +637,9 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         TxId = ParseId(RequestIdText, "request ID"),
         RxId = ParseId(ResponseIdText, "response ID"),
         Extended = Extended,
+        Addressing = Addressing,
+        TargetAddress = Addressing == IsoTpAddressing.Normal ? (byte)0 : ParseByte(TargetAddressText, Addressing == IsoTpAddressing.Mixed ? "address extension" : "ECU address", hex: true),
+        SourceAddress = Addressing == IsoTpAddressing.Extended ? ParseByte(TesterAddressText, "tester address", hex: true) : (byte)0,
         Fd = UseFd,
         FrameLength = UseFd ? 64 : 8,
         Padding = Padding ? (byte)0xCC : null,
@@ -698,10 +721,8 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         try
         {
-            IsoTpOptions o = TransportOptions();
-            byte[] data = [0x02, 0x3E, 0x80];
-            if (o.Padding is byte p) data = [.. data, .. Enumerable.Repeat(p, 5)];
-            await channel.SendAsync(o.Fd ? CanFrame.Fd(o.TxId, CanFrame.PadFd(data), o.Extended) : CanFrame.Classic(o.TxId, data, o.Extended));
+            using var transport = new IsoTpChannel(TransportOptions(), (_, _) => ValueTask.CompletedTask);
+            await channel.SendAsync(transport.SingleFrame([0x3E, 0x80]));
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException or InvalidOperationException or IOException)
         {

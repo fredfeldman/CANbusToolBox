@@ -7,7 +7,20 @@ namespace CanToolBox.Diagnostics;
 /// <summary>Sends one frame; usually <see cref="IBusChannel.SendAsync"/>.</summary>
 public delegate ValueTask FrameSender(CanFrame frame, CancellationToken cancellationToken);
 
-/// <summary>Settings of one ISO-TP connection (ISO 15765-2, normal addressing).</summary>
+/// <summary>How an ISO-TP frame says who it is for (ISO 15765-2 clause 10.3).</summary>
+public enum IsoTpAddressing
+{
+    /// <summary>The CAN ID alone; every data byte is ISO-TP.</summary>
+    Normal,
+
+    /// <summary>The first data byte is the target address (N_TA): ours going out, the receiver's own coming in.</summary>
+    Extended,
+
+    /// <summary>The first data byte is the address extension (N_AE), the same both ways.</summary>
+    Mixed,
+}
+
+/// <summary>Settings of one ISO-TP connection (ISO 15765-2: normal, extended or mixed addressing).</summary>
 public sealed record IsoTpOptions
 {
     /// <summary>The ID we send on, such as 0x7E0 for a tester talking to an engine ECU.</summary>
@@ -17,6 +30,31 @@ public sealed record IsoTpOptions
     public required uint RxId { get; init; }
 
     public bool Extended { get; init; }
+
+    public IsoTpAddressing Addressing { get; init; }
+
+    /// <summary>
+    /// Extended addressing: the address we write first in every frame we send (the receiver's N_TA).
+    /// Mixed addressing: the address extension (N_AE), written in frames we send and expected in frames we get.
+    /// </summary>
+    public byte TargetAddress { get; init; }
+
+    /// <summary>Extended addressing: our own address, which frames for us carry first (their N_TA).</summary>
+    public byte SourceAddress { get; init; }
+
+    /// <summary>Bytes the addressing takes from each frame: 1 for extended and mixed.</summary>
+    public int AddressBytes => Addressing == IsoTpAddressing.Normal ? 0 : 1;
+
+    /// <summary>The first byte we send, or null in normal addressing.</summary>
+    public byte? TxAddressByte => Addressing == IsoTpAddressing.Normal ? null : TargetAddress;
+
+    /// <summary>The first byte frames for us must carry, or null in normal addressing.</summary>
+    public byte? RxAddressByte => Addressing switch
+    {
+        IsoTpAddressing.Extended => SourceAddress,
+        IsoTpAddressing.Mixed => TargetAddress,
+        _ => null,
+    };
 
     /// <summary>Send CAN FD frames, up to <see cref="FrameLength"/> bytes each.</summary>
     public bool Fd { get; init; }
@@ -128,14 +166,21 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
     {
         ArgumentNullException.ThrowIfNull(frame);
         if (frame.Direction != FrameDirection.Rx || !frame.IsCanData) return;
-        if (frame.Id != Options.RxId || frame.IsExtended != Options.Extended || frame.Length == 0) return;
+        if (frame.Id != Options.RxId || frame.IsExtended != Options.Extended || frame.Length <= Options.AddressBytes) return;
         ReadOnlySpan<byte> d = frame.Data.Span;
+        if (Options.RxAddressByte is byte address)
+        {
+            if (d[0] != address) return; // for another node on the same ID
+            d = d[1..];
+        }
+
         switch (d[0] >> 4)
         {
             case 0:
-                OnSingleFrame(d);
+                OnSingleFrame(d, frame.Length > 8);
                 break;
             case 1:
+                if (frame.Length < 8) return; // a first frame fills its CAN frame
                 OnFirstFrame(d);
                 break;
             case 2:
@@ -164,11 +209,13 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
 
     private int FrameLength => Options.EffectiveFrameLength;
 
-    private void OnSingleFrame(ReadOnlySpan<byte> d)
+    /// <param name="d">The frame's data after any address byte.</param>
+    /// <param name="large">The CAN frame is longer than 8 bytes, so the length may be in the escape form.</param>
+    private void OnSingleFrame(ReadOnlySpan<byte> d, bool large)
     {
         int length = d[0] & 0x0F;
         int offset = 1;
-        if (length == 0 && d.Length > 8)
+        if (length == 0 && large)
         {
             if (d.Length < 2) return;
             length = d[1];
@@ -182,7 +229,7 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
 
     private void OnFirstFrame(ReadOnlySpan<byte> d)
     {
-        if (d.Length < 8) return;
+        if (d.Length < 6) return;
         long length = ((d[0] & 0x0F) << 8) | d[1];
         int offset = 2;
         if (length == 0)
@@ -281,12 +328,12 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
     {
         int length = message.Length;
         if (length == 0) throw new ArgumentException("An ISO-TP message needs at least one byte.", nameof(message));
-        int frameLength = FrameLength;
 
-        // Single frame: 7 bytes in Classic CAN, up to CAN_DL - 2 with the FD escape.
-        if (length <= 7 || (frameLength > 8 && length <= frameLength - 2))
+        // The PCI and data go after the address byte, so every frame holds one byte less with it.
+        int frameLength = FrameLength - Options.AddressBytes;
+
+        if (TrySingleFrame(message.Span, out byte[]? sf))
         {
-            byte[] sf = length <= 7 ? [(byte)length, .. message.Span] : [0, (byte)length, .. message.Span];
             await _send(BuildFrame(sf), ct).ConfigureAwait(false);
             return;
         }
@@ -379,8 +426,44 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
         TimerResolution.WaitUntil(since, due.TotalSeconds, never);
     }
 
+    /// <summary>
+    /// The CAN frame of a single-frame message, with the address byte and padding the options ask for;
+    /// for messages sent without waiting for an answer, such as a functional TesterPresent.
+    /// </summary>
+    public CanFrame SingleFrame(ReadOnlySpan<byte> message)
+    {
+        if (message.IsEmpty) throw new ArgumentException("An ISO-TP message needs at least one byte.", nameof(message));
+        if (!TrySingleFrame(message, out byte[]? sf)) throw new ArgumentException($"{message.Length} bytes do not fit in a single frame.", nameof(message));
+        return BuildFrame(sf);
+    }
+
+    /// <summary>The PCI and data of a single frame (without the address byte), or false when the message needs more frames.</summary>
+    private bool TrySingleFrame(ReadOnlySpan<byte> message, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out byte[]? sf)
+    {
+        int room = FrameLength - Options.AddressBytes;
+        int length = message.Length;
+
+        // 7 bytes (6 with an address byte) in the classic form; with CAN FD, up to the frame less the escape's 2 bytes.
+        if (length <= 7 - Options.AddressBytes)
+        {
+            sf = [(byte)length, .. message];
+            return true;
+        }
+
+        if (FrameLength > 8 && length <= room - 2)
+        {
+            sf = [0, (byte)length, .. message];
+            return true;
+        }
+
+        sf = null;
+        return false;
+    }
+
+    /// <summary>A CAN frame of PCI and data, with the address byte in front when the addressing has one.</summary>
     private CanFrame BuildFrame(byte[] data)
     {
+        if (Options.TxAddressByte is byte address) data = [address, .. data];
         if (Options.Fd)
         {
             int target = Options.Padding is null ? Dlc.RoundUpFdLength(data.Length) : Math.Max(Dlc.RoundUpFdLength(data.Length), Math.Min(8, FrameLength));

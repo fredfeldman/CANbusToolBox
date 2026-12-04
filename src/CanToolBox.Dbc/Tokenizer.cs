@@ -48,6 +48,25 @@ internal static class Tokenizer
                 continue;
             }
 
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+            {
+                // A block comment (LDF files have them); keep counting lines through it.
+                i += 2;
+                while (i < text.Length && !(text[i] == '*' && i + 1 < text.Length && text[i + 1] == '/'))
+                {
+                    if (text[i] == '\n')
+                    {
+                        line++;
+                        lineStart = i + 1;
+                    }
+
+                    i++;
+                }
+
+                i += 2;
+                continue;
+            }
+
             int column = i - lineStart + 1;
             int tokenLine = line;
             if (c == '"')
@@ -81,6 +100,15 @@ internal static class Tokenizer
                 int start = i;
                 while (i < text.Length && (char.IsAsciiLetterOrDigit(text[i]) || text[i] == '_')) i++;
                 tokens.Add(new Token(TokenKind.Identifier, text[start..i], tokenLine, column));
+                continue;
+            }
+
+            if (c == '0' && i + 2 < text.Length && text[i + 1] is 'x' or 'X' && char.IsAsciiHexDigit(text[i + 2]))
+            {
+                int start = i;
+                i += 2;
+                while (i < text.Length && char.IsAsciiHexDigit(text[i])) i++;
+                tokens.Add(new Token(TokenKind.Number, text[start..i], tokenLine, column));
                 continue;
             }
 

@@ -328,7 +328,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         try
         {
-            DbcDatabase db = await Task.Run(() => DbcParser.Load(path));
+            DbcDatabase db = await Task.Run(() => Path.GetExtension(path).Equals(".ldf", StringComparison.OrdinalIgnoreCase) ? LdfParser.Load(path) : DbcParser.Load(path));
             if (_dbcByPath.TryGetValue(path, out DbcDatabase? old)) _dbc.Replace(old, db);
             else _dbc.Add(db);
             _dbcByPath[path] = db;
@@ -341,7 +341,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             StatusText = $"Loaded {Path.GetFileName(path)}: {db.Messages.Count} messages"
                 + (db.Warnings.Count > 0 ? $"; {db.Warnings.Count} lines skipped, first: {db.Warnings[0]}" : string.Empty);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbcParseException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbcParseException or FormatException)
         {
             StatusText = $"Cannot load {Path.GetFileName(path)}: {ex.Message}";
         }

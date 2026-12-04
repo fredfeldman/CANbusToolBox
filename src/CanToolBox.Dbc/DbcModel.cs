@@ -305,8 +305,19 @@ public sealed class DbcMessage : DbcObject
 
     public uint Pgn => J1939Id.Pgn(Id);
 
+    /// <summary>A LIN frame from an LDF file: matched only by LIN frames, and built as one.</summary>
+    public bool IsLin { get; internal set; }
+
+    /// <summary>A LIN frame sent with the classic checksum (LIN 1.x clusters, and the diagnostic frames 3C/3D).</summary>
+    public bool LinClassicChecksum { get; internal set; }
+
     /// <summary>Cycle time from <c>GenMsgCycleTime</c>, in milliseconds.</summary>
     public double? CycleTimeMs { get; internal set; }
+
+    /// <summary>The ID as shown: "123", "18FEF100", or "LIN 10" for a LIN frame.</summary>
+    public string IdText => IsLin
+        ? "LIN " + Id.ToString("X2", CultureInfo.InvariantCulture)
+        : Id.ToString(IsExtended ? "X8" : "X3", CultureInfo.InvariantCulture);
 
     /// <summary>The DBC's own identifier, with bit 31 set for 29-bit IDs.</summary>
     public uint DbcId => IsExtended ? Id | 0x8000_0000u : Id;
@@ -364,6 +375,7 @@ public sealed class DbcMessage : DbcObject
     /// <summary>A frame of this message carrying <paramref name="data"/>: Classic or FD, 11- or 29-bit as the DBC says.</summary>
     public CanFrame ToFrame(ReadOnlyMemory<byte> data)
     {
+        if (IsLin) return CanFrame.Lin(Id, data[..Math.Min(data.Length, CanFrame.MaxLinLength)], LinClassicChecksum);
         if (IsFd || data.Length > CanFrame.MaxClassicLength)
         {
             ReadOnlyMemory<byte> payload = Core.Dlc.IsValidFdLength(data.Length) ? data : CanFrame.PadFd(data.Span[..Math.Min(data.Length, CanFrame.MaxFdLength)]);
@@ -388,6 +400,7 @@ public sealed class DbcDatabase : DbcObject
 {
     private readonly Dictionary<ulong, DbcMessage> _byId = [];
     private readonly Dictionary<uint, DbcMessage> _byPgn = [];
+    private readonly Dictionary<uint, DbcMessage> _byLinId = [];
     private readonly Dictionary<string, DbcMessage> _byName = new(StringComparer.Ordinal);
 
     internal DbcDatabase(string? fileName) => FileName = fileName;
@@ -403,6 +416,12 @@ public sealed class DbcDatabase : DbcObject
     public IReadOnlyDictionary<string, IReadOnlyDictionary<long, string>> ValueTables { get; internal set; } = new Dictionary<string, IReadOnlyDictionary<long, string>>();
 
     public IReadOnlyList<DbcAttributeDefinition> AttributeDefinitions { get; internal set; } = [];
+
+    /// <summary>Schedule tables of an LDF file; empty for a DBC.</summary>
+    public IReadOnlyList<LinScheduleTable> LinSchedules { get; internal set; } = [];
+
+    /// <summary>An LDF file: its messages are LIN frames.</summary>
+    public bool IsLin => string.Equals(TextAttribute("ProtocolType"), "LIN", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Lines the parser could not use; the rest of the file was still read.</summary>
     public IReadOnlyList<string> Warnings { get; internal set; } = [];
@@ -420,7 +439,8 @@ public sealed class DbcDatabase : DbcObject
     public DbcMessage? Find(CanFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        return frame.IsError || frame.Format is FrameFormat.Xl or FrameFormat.Lin ? null : Find(frame.Id, frame.IsExtended);
+        if (frame.IsLin) return frame.IsError || frame.IsRemote ? null : _byLinId.GetValueOrDefault(frame.Id);
+        return frame.IsError || frame.Format == FrameFormat.Xl ? null : Find(frame.Id, frame.IsExtended);
     }
 
     public DbcMessage? FindByName(string name) => _byName.GetValueOrDefault(name);
@@ -429,6 +449,13 @@ public sealed class DbcDatabase : DbcObject
     {
         foreach (DbcMessage m in Messages)
         {
+            if (m.IsLin)
+            {
+                _byLinId.TryAdd(m.Id, m);
+                _byName.TryAdd(m.Name, m);
+                continue;
+            }
+
             _byId.TryAdd(Key(m.Id, m.IsExtended), m);
             _byName.TryAdd(m.Name, m);
             if (m.IsJ1939 && m.IsExtended) _byPgn.TryAdd(m.Pgn, m);

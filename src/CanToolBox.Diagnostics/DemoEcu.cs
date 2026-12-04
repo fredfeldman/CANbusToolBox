@@ -11,13 +11,21 @@ namespace CanToolBox.Diagnostics;
 /// (address claim, DM1 every second by BAM, DM2/DM3 and the VIN on request). In the programming session,
 /// unlocked, it can be flashed: <see cref="FlashStart"/>–<see cref="FlashEnd"/> in 4 KB sectors, erased by
 /// routine FF00, written by RequestDownload/TransferData, read by RequestUpload or ReadMemoryByAddress,
-/// and checked by routine FF01.
+/// and checked by routine FF01. A second ECU, a body controller, uses extended addressing: requests on
+/// <see cref="BodyRequestId"/> start with its address <see cref="BodyAddress"/>, and its answers on
+/// <see cref="BodyResponseId"/> start with the tester's address <see cref="TesterAddress"/>.
 /// </summary>
 public sealed class DemoEcu : IAsyncDisposable
 {
     public const string Vin = "CTBDEMO0123456789";
     public const uint RequestId = 0x7E0;
     public const uint ResponseId = 0x7E8;
+
+    /// <summary>The body controller, reached with extended addressing.</summary>
+    public const uint BodyRequestId = 0x6F1;
+    public const uint BodyResponseId = 0x640;
+    public const byte BodyAddress = 0x40;
+    public const byte TesterAddress = 0xF1;
     public const byte J1939Address = 0x00;
     public static readonly J1939Name J1939EngineName = J1939Name.Build(identity: 12345, manufacturer: 0x7FF, function: 0, industryGroup: 0, arbitraryAddressCapable: false);
 
@@ -33,6 +41,8 @@ public sealed class DemoEcu : IAsyncDisposable
 
     private readonly IBusChannel _channel;
     private readonly IsoTpChannel _uds;
+    private readonly IsoTpChannel _body;
+    private byte _bodySession = 1;
     private readonly J1939Node _j1939;
     private readonly CancellationTokenSource _cts = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
@@ -62,6 +72,17 @@ public sealed class DemoEcu : IAsyncDisposable
         _channel = channel;
         FrameSender send = (f, ct) => _channel.SendAsync(f, ct);
         _uds = new IsoTpChannel(new IsoTpOptions { TxId = ResponseId, RxId = RequestId, Timeout = TimeSpan.FromSeconds(1) }, send);
+        _body = new IsoTpChannel(
+            new IsoTpOptions
+            {
+                TxId = BodyResponseId,
+                RxId = BodyRequestId,
+                Addressing = IsoTpAddressing.Extended,
+                TargetAddress = TesterAddress,
+                SourceAddress = BodyAddress,
+                Timeout = TimeSpan.FromSeconds(1),
+            },
+            send);
         _j1939 = new J1939Node(send, J1939EngineName, J1939Address) { BamGap = TimeSpan.FromMilliseconds(50) };
         _j1939.MessageReceived += OnJ1939Message;
         ResetFaults();
@@ -69,6 +90,7 @@ public sealed class DemoEcu : IAsyncDisposable
         [
             Task.Run(() => ReadFramesAsync(_cts.Token)),
             Task.Run(() => ServeUdsAsync(_cts.Token)),
+            Task.Run(() => ServeBodyAsync(_cts.Token)),
             Task.Run(() => J1939LoopAsync(_cts.Token)),
         ];
     }
@@ -85,6 +107,7 @@ public sealed class DemoEcu : IAsyncDisposable
         }
 
         _uds.Dispose();
+        _body.Dispose();
         _j1939.Dispose();
         await _channel.DisposeAsync().ConfigureAwait(false);
         _cts.Dispose();
@@ -134,6 +157,7 @@ public sealed class DemoEcu : IAsyncDisposable
             }
 
             _uds.OnFrame(frame);
+            _body.OnFrame(frame);
             _j1939.OnFrame(frame);
         }
     }
@@ -162,6 +186,75 @@ public sealed class DemoEcu : IAsyncDisposable
                 // The tester went away mid-answer; nothing to do.
             }
         }
+    }
+
+    private async Task ServeBodyAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            byte[] request;
+            try
+            {
+                request = await _body.ReceiveAsync(TimeSpan.FromSeconds(1), ct).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (AnswerBody(request) is { } answer) await _body.SendAsync(answer, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IsoTpException or TimeoutException)
+            {
+            }
+        }
+    }
+
+    /// <summary>The body controller: sessions, TesterPresent, a few DIDs (one long), a reset; nothing else.</summary>
+    private byte[]? AnswerBody(byte[] r)
+    {
+        byte sid = r[0];
+        byte[] Negative(byte code) => [Uds.NegativeResponse, sid, code];
+        byte sub = r.Length >= 2 ? (byte)(r[1] & 0x7F) : (byte)0;
+        bool suppress = r.Length >= 2 && (r[1] & 0x80) != 0;
+        byte[] positive;
+        switch (sid)
+        {
+            case 0x10 when r.Length == 2:
+                if (sub is not (1 or 3)) return Negative(0x12);
+                _bodySession = sub;
+                positive = [0x50, sub, 0x00, 0x32, 0x01, 0xF4];
+                break;
+            case 0x11 when r.Length == 2:
+                _bodySession = 1;
+                positive = [0x51, sub];
+                break;
+            case 0x3E when r.Length == 2:
+                positive = [0x7E, 0x00];
+                break;
+            case 0x22 when r.Length == 3:
+                ushort did = (ushort)((r[1] << 8) | r[2]);
+                byte[]? value = did switch
+                {
+                    0xF186 => [_bodySession],
+                    0xF187 => Encoding.ASCII.GetBytes("CTB-BODY-7"),
+                    0xF190 => Encoding.ASCII.GetBytes(Vin),
+                    0xF197 => Encoding.ASCII.GetBytes("Demo body controller"),
+                    0x0300 => [0x01, 0x00, 0x01, 0x00], // doors: driver open, the rest closed
+                    0x0301 => Enumerable.Range(0, 120).Select(i => (byte)(0xA0 + (i % 16))).ToArray(), // long: multi-frame with the address byte
+                    _ => null,
+                };
+                if (value is null) return Negative(0x31);
+                return [0x62, r[1], r[2], .. value];
+            case 0x10 or 0x11 or 0x3E or 0x22:
+                return Negative(0x13);
+            default:
+                return Negative(0x11);
+        }
+
+        return suppress ? null : positive;
     }
 
     private async Task<byte[]?> AnswerUdsAsync(byte[] r, CancellationToken ct)

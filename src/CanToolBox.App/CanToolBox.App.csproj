@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\CanToolBox.Core\CanToolBox.Core.csproj" />
@@ -19,6 +19,7 @@
   <ItemGroup>
     <None Include="..\..\samples\demo.dbc" Link="samples\demo.dbc" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\ctb-demo-io.eds" Link="samples\ctb-demo-io.eds" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\samples\ctb-demo.ldf" Link="samples\ctb-demo.ldf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

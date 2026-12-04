@@ -18,7 +18,7 @@ public sealed partial class SignalRow : ObservableObject
         DbcMessage m = series.Message;
         DbcSignal s = series.Signal;
         MessageName = m.Name;
-        Id = m.IsExtended ? m.Id.ToString("X8", CultureInfo.InvariantCulture) : m.Id.ToString("X3", CultureInfo.InvariantCulture);
+        Id = m.IdText;
         Name = s.Name;
         Unit = s.Unit;
         Range = string.Create(CultureInfo.InvariantCulture, $"{s.Minimum:G6} … {s.Maximum:G6}");

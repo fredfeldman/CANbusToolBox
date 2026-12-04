@@ -52,9 +52,9 @@ Type into the Filter box; it applies to Trace and Per ID (the recording always g
 
 Terms of the same kind are alternatives; different kinds must all match. `fd classic 100-1FF !123 rx` shows received Classic and FD frames with IDs 100–1FF except 123.
 
-## DBC files
+## DBC and LDF files
 
-**DBC…** loads a DBC file; load several and a frame is looked up in each in turn. The files are reloaded at the next start, and loading the same file again picks up your edits. **✕** unloads them all. `samples/demo.dbc` (also copied next to the app) describes the demo device's traffic.
+**DBC…** loads a DBC file, or an LDF (LIN description file); load several and a frame is looked up in each in turn. The files are reloaded at the next start, and loading the same file again picks up your edits. **✕** unloads them all. `samples/demo.dbc` (also copied next to the app) describes the demo device's traffic.
 
 - **Trace** and **Per ID** show the message name and the decoded signals.
 - **Signals** lists every signal seen, with its value, raw value, value-table text and when it last changed. Tick **Plot** to draw it.
@@ -63,6 +63,8 @@ Terms of the same kind are alternatives; different kinds must all match. `fd cla
 
 Supported: Intel and Motorola signals, signed and float signals, value tables, comments and attributes, simple and extended multiplexing, CAN FD messages, and J1939 messages, which are matched by PGN whatever the priority and source address.
 
+LDF files (LIN 1.3 to 2.2A) work the same way for LIN frames: their frames and diagnostic frames become messages shown as `LIN 20`, with each signal's scale, offset, unit and value names from its encoding type. A frame uses the classic checksum when the cluster is LIN 1.x or its publisher's `LIN_protocol` is 1.x. Schedule tables appear in the transmit list's toolbar: **Add schedule** adds a row per slot (the whole frame when the master publishes it, a header when a slave answers, and node-configuration commands such as AssignNAD or FreeFormat as master requests), with the slot time as the delay. Then **▶ Run sequence** with Repeat 0 makes the app the LIN master. `samples/ctb-demo.ldf` describes the **Virtual: LIN demo** device. Not read: signal groups, dynamic frames, and the payload of event-triggered frames.
+
 ## Transmit list
 
 The panel under the trace keeps a list of frames to send, written in the send box syntax below. The list is saved between sessions.
@@ -70,6 +72,7 @@ The panel under the trace keeps a list of frames to send, written in the send bo
 - **Send selected** sends the selected row once (Burst copies back to back).
 - **▶ Start cyclic** sends every ticked row on its own cycle, in ms. Editing a row's frame while it runs changes what goes out on the next cycle.
 - **▶ Run sequence** sends the ticked rows in list order. Each row's time is the pause after it. **Repeat** sets how many times the sequence runs; 0 means until stopped.
+- Rows the connected bus cannot carry (LIN rows on a CAN bus, CAN rows on a LIN bus) are left out, with a note in their Problem column.
 
 ## Scripts
 
@@ -117,7 +120,7 @@ A script ends when its code has run and it has no handlers or timers left, when 
 
 The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to try it without a car: that device has a demo ECU that answers everything below.
 
-- **UDS over ISO-TP**: set the request and response IDs (7E0/7E8 by default; 29-bit and CAN FD if the channel has FD on). Then start a session, reset the ECU, unlock a security level, read one or more DIDs (`F190 F18C`), write a DID (hex bytes, or `"text"` in quotes), read and clear DTCs, start a routine and read its results, or send any request as hex bytes. **Tester present** keeps a session open by sending `3E 80` every 2 s. BS and STmin are what we ask the ECU for when it sends us long answers.
+- **UDS over ISO-TP**: set the request and response IDs (7E0/7E8 by default; 29-bit and CAN FD if the channel has FD on). Then start a session, reset the ECU, unlock a security level, read one or more DIDs (`F190 F18C`), write a DID (hex bytes, or `"text"` in quotes), read and clear DTCs, start a routine and read its results, or send any request as hex bytes. **Tester present** keeps a session open by sending `3E 80` every 2 s. BS and STmin are what we ask the ECU for when it sends us long answers. **Addressing** is Normal (the CAN ID alone), Extended (every frame starts with the receiver's address: the ECU's going out, the tester's coming back, as BMW-style 6F1/6xx buses use) or Mixed (every frame starts with the same address extension both ways). The demo device's body controller uses extended addressing: request ID 6F1, response ID 640, ECU address 40, tester address F1.
 - **OBD-II**: the VIN, supported PIDs, one PID or all of them decoded, stored/pending/permanent DTCs, clearing them, and the freeze frame. Requests go to 7DF and every ECU that answers on 7E8–7EF is listed.
 - **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1.
 
@@ -202,7 +205,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `tests/CanToolBox.Tests` | xUnit tests |
-| `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node |
+| `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
 
 ## Send box syntax
 

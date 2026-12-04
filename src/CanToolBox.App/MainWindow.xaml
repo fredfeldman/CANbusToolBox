@@ -354,6 +354,17 @@
                                             <CheckBox Content="29-bit" IsChecked="{Binding Extended}" />
                                         </WrapPanel>
                                         <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="Addressing" />
+                                            <ComboBox Width="90" ItemsSource="{Binding AddressingModes}" SelectedItem="{Binding Addressing}" AutomationProperties.Name="ISO-TP addressing"
+                                                      ToolTip="Normal: the CAN ID alone. Extended: the first byte is the receiver's address. Mixed: the first byte is an address extension." />
+                                            <TextBlock Style="{StaticResource Label}" Text="{Binding TargetAddressLabel}" IsEnabled="{Binding UsesAddressBytes}" />
+                                            <TextBox Width="36" Text="{Binding TargetAddressText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding UsesAddressBytes}" AutomationProperties.Name="Target address"
+                                                     ToolTip="Hex: written first in every frame we send (extended), or the address extension both ways (mixed)" />
+                                            <TextBlock Style="{StaticResource Label}" Text="Tester addr." IsEnabled="{Binding UsesSourceAddress}" />
+                                            <TextBox Width="36" Text="{Binding TesterAddressText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding UsesSourceAddress}" AutomationProperties.Name="Tester address"
+                                                     ToolTip="Hex: our address, which the ECU's answers carry first (extended addressing)" />
+                                        </WrapPanel>
+                                        <WrapPanel>
                                             <CheckBox Content="CAN FD" IsChecked="{Binding UseFd}" AutomationProperties.Name="ISO-TP over CAN FD" />
                                             <CheckBox Content="Pad frames" IsChecked="{Binding Padding}" />
                                             <TextBlock Style="{StaticResource Label}" Text="BS" ToolTip="Block size asked for in our flow control; 0 = no limit" />
@@ -706,6 +717,12 @@
                               DisplayMemberPath="Name" AutomationProperties.Name="DBC message" />
                     <Button Content="Add from DBC" Padding="8,2" Command="{Binding AddFromDbcCommand}"
                             ToolTip="Add a row for this DBC message; edit its signals on the right" />
+                    <Separator Visibility="{Binding HasLinSchedules, Converter={StaticResource BoolToVisibility}}" />
+                    <ComboBox Width="130" ItemsSource="{Binding LinSchedules}" SelectedItem="{Binding SelectedSchedule}" AutomationProperties.Name="LIN schedule table"
+                              Visibility="{Binding HasLinSchedules, Converter={StaticResource BoolToVisibility}}" />
+                    <Button Content="Add schedule" Padding="8,2" Command="{Binding AddScheduleCommand}"
+                            Visibility="{Binding HasLinSchedules, Converter={StaticResource BoolToVisibility}}"
+                            ToolTip="Add the LDF schedule table's slots as rows, then Run sequence (Repeat 0) to be the LIN master" />
                 </ToolBar>
                 <DockPanel DockPanel.Dock="Right" Width="470" Margin="4,0,0,0"
                            Visibility="{Binding HasSignalEdits, Converter={StaticResource BoolToVisibility}}">
