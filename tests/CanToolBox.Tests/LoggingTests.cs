@@ -51,23 +51,29 @@ public class LogRoundTripTests
             At(CanFrame.Classic(0x7DF, new byte[] { 0x02, 0x01, 0x0C }), 10_000_000, 1, FrameDirection.TxEcho),
             At(CanFrame.ErrorFrame(), 11_000_000),
             At(CanFrame.XlFrame(0x050, new byte[300], new XlFields(1, 2, 0x12345678)), 12_000_000),
+            At(CanFrame.Lin(0x20, new byte[] { 0x01, 0x02, 0x03, 0x04 }), 12_500_000, 3),
+            At(CanFrame.Lin(0x21, new byte[] { 0xAA, 0x55 }, classicChecksum: true), 12_600_000, 3, FrameDirection.TxEcho),
+            At(CanFrame.Lin(0x3C, new byte[] { 0x0A, 0x06, 0xB2, 0, 0xFF, 0x7F, 0xFF, 0xFF }), 12_700_000, 3),
+            At(CanFrame.LinErrorFrame(0x22, LinError.NoResponse), 12_800_000, 3),
+            At(CanFrame.LinErrorFrame(0x23, LinError.Checksum), 12_900_000, 3),
             At(CanFrame.Classic(0x321, new byte[] { 1 }), 3_600_000_000_123), // an hour in
         ];
     }
 
-    public static TheoryData<string, long, bool, bool> Formats => new()
+    public static TheoryData<string, long, bool, bool, bool> Formats => new()
     {
-        // extension, timestamp resolution (ns), holds error frames, holds CAN XL
-        { ".blf", 1, true, false },
-        { ".asc", 1_000, true, false },
-        { ".trc", 1_000, false, false },
-        { ".csv", 1, true, true },
-        { ".log", 2_000, false, false }, // no start time in candump: zero is the first frame (1 µs in)
+        // extension, timestamp resolution (ns), holds error frames, holds CAN XL, holds LIN
+        { ".blf", 1, true, false, false },
+        { ".mf4", 2, true, false, true },
+        { ".asc", 1_000, true, false, false },
+        { ".trc", 1_000, false, false, false },
+        { ".csv", 1, true, true, true },
+        { ".log", 2_000, false, true, false }, // no start time in candump: zero is the first frame (1 µs in)
     };
 
     [Theory]
     [MemberData(nameof(Formats))]
-    public void FramesSurviveWriteAndRead(string extension, long resolutionNs, bool errors, bool xl)
+    public void FramesSurviveWriteAndRead(string extension, long resolutionNs, bool errors, bool xl, bool lin)
     {
         using var dir = new TempDir();
         string path = dir.File("roundtrip" + extension);
@@ -81,7 +87,7 @@ public class LogRoundTripTests
             skipped = writer.Skipped;
         }
 
-        List<CanFrame> expected = frames.Where(f => (errors || !f.IsError) && (xl || f.Format != FrameFormat.Xl)).ToList();
+        List<CanFrame> expected = frames.Where(f => (errors || !f.IsError) && (xl || f.Format != FrameFormat.Xl) && (lin || !f.IsLin)).ToList();
         Assert.Equal(expected.Count, written);
         Assert.Equal(frames.Count - expected.Count, skipped);
 

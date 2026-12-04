@@ -34,7 +34,7 @@ public sealed class TrcLogWriter : TextLogWriter
 
     protected override bool WriteFrame(CanFrame f)
     {
-        if (f.Format == FrameFormat.Xl || f.IsError) return false;
+        if (f.Format is FrameFormat.Xl or FrameFormat.Lin || f.IsError) return false;
         string type = f.Format switch
         {
             FrameFormat.Fd when f.BitRateSwitch && f.ErrorStateIndicator => "FE",

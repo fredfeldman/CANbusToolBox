@@ -34,6 +34,7 @@ public static class FrameBitCounter
         {
             FrameFormat.Fd => CountFd(frame),
             FrameFormat.Xl => CountXl(frame),
+            FrameFormat.Lin => CountLin(frame),
             _ => CountClassic(frame),
         };
     }
@@ -106,6 +107,14 @@ public static class FrameBitCounter
         return f.BitRateSwitch
             ? new FrameBits(arbitrationBits + tailBits, dataPhaseBits)
             : new FrameBits(arbitrationBits + dataPhaseBits + tailBits, 0);
+    }
+
+    private static FrameBits CountLin(CanFrame f)
+    {
+        // Header: break (13) + delimiter (1) + sync byte (10) + protected ID (10). Response: data and checksum,
+        // 10 bits a byte. The spaces LIN allows between bytes are not counted.
+        int response = f.IsRemote ? 0 : (f.Length + 1) * 10;
+        return new FrameBits(34 + response, 0);
     }
 
     private static FrameBits CountXl(CanFrame f)

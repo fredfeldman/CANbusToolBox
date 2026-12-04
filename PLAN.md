@@ -28,9 +28,10 @@ CanToolBox.sln
 │  ├─ CanToolBox.Adapters.Vector    XL Driver Library (P/Invoke)
 │  ├─ CanToolBox.Adapters.GsUsb     candleLight/gs_usb firmware through WinUSB
 │  ├─ CanToolBox.Adapters.Network   socketcand / cannelloni bridges to Linux SocketCAN
-│  ├─ CanToolBox.Logging         Read/write ASC, BLF, TRC, CSV and candump .log (MF4 later)
+│  ├─ CanToolBox.Adapters.Plin      PEAK PLIN-USB LIN interfaces (PLIN-API, P/Invoke)
+│  ├─ CanToolBox.Logging         Read/write ASC, BLF, TRC, CSV, candump .log and ASAM MF4
 │  ├─ CanToolBox.Database        DBC parser and signal codec (ARXML/KCD/SYM later)
-│  ├─ CanToolBox.Diagnostics     ISO-TP (ISO 15765-2, including FD), UDS (ISO 14229), OBD-II (SAE J1979), J1939 (address claim, TP, DMs)
+│  ├─ CanToolBox.Diagnostics     ISO-TP (ISO 15765-2, including FD), UDS (ISO 14229), OBD-II (SAE J1979), J1939 (address claim, TP, DMs), CANopen master and EDS
 │  ├─ CanToolBox.Scripting       C# scripting through Roslyn, against a small scripting API
 │  └─ CanToolBox.App             WPF UI (MVVM, CommunityToolkit.Mvvm)
 └─ tests/                        xUnit; most tests run against the Virtual adapter
@@ -102,8 +103,12 @@ What exists: a new `CanToolBox.Diagnostics` project (ISO-TP and J1939 transport 
 
 Known limits: no flashing (RequestDownload/TransferData) yet. Only normal addressing; no extended or mixed ISO-TP addressing. OBD requests go out as Classic frames. The J1939 node does not pick a new address after losing a claim, does not send the acknowledgement PGN, and handles one transfer at a time per peer. ISO-TP and UDS are not yet available to scripts.
 
-**Phase 6 — The rest of "all CAN"**
+**Phase 6 — The rest of "all CAN"** ✅ done 2026-12-03
 CAN XL (once there is an adapter to test against, since few support it so far), CANopen (NMT, SDO, PDO, EDS import), LIN on adapters that carry it, MF4 logging, network bridges to Linux SocketCAN.
+
+What exists: **LIN** is a frame format of its own (`FrameFormat.Lin`): data frames with classic or enhanced checksum, headers (a master request with no response yet) and LIN error frames (no response, checksum, parity, sync, bit, incomplete). `LinBus` has protected IDs and both checksums; 3C/3D always use classic. Channels refuse LIN frames on a CAN device and CAN frames on a LIN device. The new `Adapters.Plin` project drives PEAK PLIN-USB through PLinApi.dll (master mode, or slave mode when listen-only; every ID set to subscriber with automatic length), and the virtual adapter has a "Virtual: LIN demo" device: a 30 ms schedule (light command, a 4-byte sensor, a switch with classic checksum), headers answered by the demo slaves, a no-response error for unknown IDs, and a node at NAD 0A that answers ReadByIdentifier on 3C/3D. The send box takes `L12#0102`, `L12#0102_c` (classic checksum) and `L20#R` (header only). **CAN XL** gained the can-utils text form (`45123#81:07:12345678#112233`) in the send box and candump logs. **MF4**: `Mf4LogWriter` writes ASAM MDF 4.1 bus logging (CAN_DataFrame, CAN_RemoteFrame, CAN_ErrorFrame and the LIN groups, one unsorted data block, the file marked unfinished until it closes), and `Mf4LogReader` reads that and also sorted files, DZ (zipped), DL/HL lists and VLSD data bytes; MF4 is now the second format in the save dialog. **Network bridges**: the new `Adapters.Network` project connects to socketcand (`socketcand://host[:29536]/can0`, raw mode over TCP, beacons on UDP 42000 add servers by themselves) and cannelloni (`cannelloni://host[:20000][?local=port]`, UDP, Classic and FD). Bridges are added from the toolbar and kept in settings. **CANopen**: `CanOpenMaster` sends NMT and SYNC, keeps a node table from boot-ups and heartbeats, decodes EMCY, reads and writes objects by expedited or segmented SDO (with toggle checks and abort codes), reads TPDO mappings and decodes PDOs. `ObjectDictionary` reads EDS files (CiA 306, `$NODEID`, octal and hex numbers). The "Virtual: demo traffic" device now also has a CANopen node 5 (`DemoCanOpenNode`, its EDS in `samples/ctb-demo-io.eds`) with boot-up, heartbeats, NMT, an SDO server, TPDO1 on a timer or SYNC, and RPDO1 driving its outputs (all outputs on raises an EMCY). The app has a CANopen tab. CSV keeps LIN frames; ASC, BLF and TRC leave them out. 280 tests. Checked in the app through UI Automation: CANopen SDO read/write, read all (33 objects), NMT, live PDOs, EMCY, the LIN demo at 19,200 baud, adding a cannelloni bridge, and recording the demo to MF4 (866 frames) and opening the file again.
+
+Known limits: CAN XL still has no hardware adapter; only the virtual bus, text form, CSV and candump carry it, and MF4 leaves it out. socketcand bridges are Classic CAN only and cannot send remote frames; no bridge can set the remote bus's bitrate. PLIN has not been tested with hardware. No LDF import; LIN is not written to ASC, BLF or TRC. MF4 files have not yet been checked with asammdf or Vector tools. CANopen has no SDO block transfer, LSS or node guarding, and the master does not write PDO mappings.
 
 ## Notes on adapters
 

@@ -25,7 +25,7 @@ public sealed class AscLogWriter : TextLogWriter
 
     protected override bool WriteFrame(CanFrame f)
     {
-        if (f.Format == FrameFormat.Xl) return false;
+        if (f.Format is FrameFormat.Xl or FrameFormat.Lin) return false;
         string time = (Options.OffsetNs(f) / 1e9).ToString("0.000000", LogText.Inv).PadLeft(11);
         string ch = f.Channel.ToString(LogText.Inv);
         string dir = f.Direction == FrameDirection.Rx ? "Rx" : "Tx";

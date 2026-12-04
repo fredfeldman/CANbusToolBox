@@ -85,13 +85,14 @@ internal static class LogText
 
 /// <summary>
 /// Linux can-utils <c>candump -L</c> format: <c>(1733211120.123456) can0 123#DEADBEEF</c>.
-/// Channel 1 is written as can0. Timestamps are Unix seconds. CAN XL and error frames are left out.
+/// Channel 1 is written as can0. Timestamps are Unix seconds. CAN XL frames use the can-utils XL form;
+/// LIN and error frames are left out.
 /// </summary>
 public sealed class CandumpLogWriter(Stream stream, LogWriterOptions options) : TextLogWriter(stream, options)
 {
     protected override bool WriteFrame(CanFrame frame)
     {
-        if (frame.Format == FrameFormat.Xl || frame.IsError) return false;
+        if (frame.Format == FrameFormat.Lin || frame.IsError) return false;
         long ns = Options.OffsetNs(frame);
         decimal unix = Options.StartTime.ToUnixTimeMilliseconds() / 1000m + ns / 1_000_000_000m;
         Out.Write('(');
@@ -150,12 +151,12 @@ public sealed class CandumpLogReader(Stream stream) : ILogReader
 
 /// <summary>
 /// One frame per row, with a header row:
-/// <c>time_s,wall_time,channel,direction,format,id,extended,rtr,brs,esi,error,dlc,length,data,sdt,vcid,af</c>.
+/// <c>time_s,wall_time,channel,direction,format,id,extended,rtr,brs,esi,error,dlc,length,data,sdt,vcid,af,lin_classic</c>.
 /// <c>time_s</c> counts from the start of the measurement; data is hex without spaces. Holds every frame kind.
 /// </summary>
 public sealed class CsvLogWriter : TextLogWriter
 {
-    public const string Header = "time_s,wall_time,channel,direction,format,id,extended,rtr,brs,esi,error,dlc,length,data,sdt,vcid,af";
+    public const string Header = "time_s,wall_time,channel,direction,format,id,extended,rtr,brs,esi,error,dlc,length,data,sdt,vcid,af,lin_classic";
 
     public CsvLogWriter(Stream stream, LogWriterOptions options)
         : base(stream, options, "\r\n")
@@ -173,15 +174,16 @@ public sealed class CsvLogWriter : TextLogWriter
             wall.ToString("yyyy-MM-ddTHH:mm:ss.ffffffzzz", LogText.Inv),
             f.Channel.ToString(LogText.Inv),
             f.Direction == FrameDirection.Rx ? "Rx" : "Tx",
-            f.Format switch { FrameFormat.Fd => "FD", FrameFormat.Xl => "XL", _ => "CAN" },
-            f.IsError ? string.Empty : f.Id.ToString(f.IsExtended ? "X8" : "X3", LogText.Inv),
+            f.Format switch { FrameFormat.Fd => "FD", FrameFormat.Xl => "XL", FrameFormat.Lin => "LIN", _ => "CAN" },
+            f.IsError && !f.IsLin ? string.Empty : f.IdText,
             Bit(f.IsExtended), Bit(f.IsRemote), Bit(f.BitRateSwitch), Bit(f.ErrorStateIndicator), Bit(f.IsError),
             f.Dlc.ToString(LogText.Inv),
             f.Length.ToString(LogText.Inv),
             LogText.Hex(f.Data.Span, null),
             xl ? f.Xl.Sdt.ToString("X2", LogText.Inv) : string.Empty,
             xl ? f.Xl.Vcid.ToString("X2", LogText.Inv) : string.Empty,
-            xl ? f.Xl.AcceptanceField.ToString("X8", LogText.Inv) : string.Empty));
+            xl ? f.Xl.AcceptanceField.ToString("X8", LogText.Inv) : string.Empty,
+            f.IsLin ? Bit(f.Flags.HasFlag(FrameFlags.LinClassicChecksum)) : string.Empty));
         return true;
     }
 
@@ -231,6 +233,9 @@ public sealed class CsvLogReader(Stream stream) : ILogReader
             int dlc = int.TryParse(Get("dlc"), NumberStyles.Integer, LogText.Inv, out int d) ? d : data.Length;
             CanFrame frame = Get("format").ToUpperInvariant() switch
             {
+                "LIN" when Flag("error") => CanFrame.LinErrorFrame(id, data.Length > 0 ? (LinError)data[0] : LinError.Other),
+                "LIN" when Flag("rtr") => CanFrame.LinHeader(id, Math.Min(dlc, 8)),
+                "LIN" => CanFrame.Lin(id, data, Flag("lin_classic")),
                 _ when Flag("error") => CanFrame.ErrorFrame(data),
                 "FD" => CanFrame.Fd(id, data, ext, Flag("brs"), Flag("esi")),
                 "XL" => CanFrame.XlFrame(id, data, new XlFields(

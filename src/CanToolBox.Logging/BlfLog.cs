@@ -101,7 +101,7 @@ public sealed class BlfLogWriter : ILogWriter
     {
         ArgumentNullException.ThrowIfNull(frame);
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (frame.Format == FrameFormat.Xl)
+        if (frame.Format is FrameFormat.Xl or FrameFormat.Lin)
         {
             Skipped++;
             return;

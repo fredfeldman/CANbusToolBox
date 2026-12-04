@@ -1,16 +1,19 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Windows.Media;
 using System.Windows.Threading;
 using CanToolBox.Adapters.GsUsb;
 using CanToolBox.Adapters.Kvaser;
+using CanToolBox.Adapters.Network;
 using CanToolBox.Adapters.Pcan;
+using CanToolBox.Adapters.Plin;
 using CanToolBox.Adapters.Slcan;
 using CanToolBox.Adapters.Vector;
 using CanToolBox.Adapters.Virtual;
-using CanToolBox.App.Monitor;
+using CanToolBox.App.CanOpen;
 using CanToolBox.App.Diagnostics;
+using CanToolBox.App.Monitor;
 using CanToolBox.App.Scripts;
 using CanToolBox.App.Signals;
 using CanToolBox.App.Trace;
@@ -57,10 +60,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     ];
 
     private readonly IFileDialogs _dialogs;
-    private readonly IBusAdapter[] _adapters =
-    [
-        new VirtualAdapter(), new SlcanAdapter(), new GsUsbAdapter(), new PcanAdapter(), new KvaserAdapter(), new VectorAdapter(), new LogPlaybackAdapter(),
-    ];
+    private readonly IBusAdapter[] _adapters;
+    private readonly NetworkAdapter _network;
     private readonly FrameDispatcher _dispatcher = new();
     private readonly TraceBuffer _trace = new(1_000_000);
     private readonly MessageStatistics _stats = new();
@@ -76,6 +77,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly Dictionary<DbcSignal, SignalRow> _signalRows = [];
     private readonly List<CanFrame> _historyScratch = [];
     private readonly AppSettings _settings = AppSettings.Load();
+    private readonly CanOpenViewModel _canOpen;
     private long _historySequence;
     private int _nextPlotColor;
 
@@ -98,6 +100,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public MainViewModel(IFileDialogs dialogs)
     {
         _dialogs = dialogs;
+        _network = new NetworkAdapter(() => _settings.NetworkBridges.Select(b => NetworkEndpoint.TryParse(b, out NetworkEndpoint? e, out _) ? e : null).OfType<NetworkEndpoint>().ToList());
+        _adapters =
+        [
+            new VirtualAdapter(), new SlcanAdapter(), new GsUsbAdapter(), new PcanAdapter(), new KvaserAdapter(), new VectorAdapter(),
+            new PlinAdapter(), _network, new LogPlaybackAdapter(),
+        ];
         _dispatcher.AddSink(_trace);
         _dispatcher.AddSink(_stats);
         _dispatcher.AddSink(_load);
@@ -112,6 +120,53 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Transmit = new TransmitViewModel(() => _channel, text => StatusText = text, _dbc);
         Scripts = new ScriptsViewModel(() => _channel, _dbc, _dispatcher, text => StatusText = text);
         Diagnostics = new DiagnosticsViewModel(() => _channel, _dispatcher, text => StatusText = text);
+        _canOpen = new CanOpenViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
+    }
+
+    /// <summary>The CANopen tab.</summary>
+    public CanOpenViewModel CanOpen => _canOpen;
+
+    /// <summary>A socketcand or cannelloni URL typed in to add as a device.</summary>
+    [ObservableProperty]
+    public partial string BridgeText { get; set; } = "socketcand://192.168.1.10/can0";
+
+    /// <summary>What the Send box accepts on the selected device.</summary>
+    [ObservableProperty]
+    public partial string SendHint { get; set; } = CanSendHint;
+
+    private const string CanSendHint = "123#DEADBEEF · 1F334455#11 · 123#R · 123##1AABB (FD, 1 = BRS) · 00123#80:00:00000000#11 (XL)";
+    private const string LinSendHint = "L10#0132 (master publishes) · L20#R (header: a slave answers) · L21#0102_c (classic checksum)";
+
+    [RelayCommand]
+    private async Task AddBridgeAsync()
+    {
+        if (!NetworkEndpoint.TryParse(BridgeText, out NetworkEndpoint? endpoint, out string? error))
+        {
+            StatusText = error ?? "Not a bridge URL.";
+            return;
+        }
+
+        if (!_settings.NetworkBridges.Contains(endpoint.Url, StringComparer.OrdinalIgnoreCase))
+        {
+            _settings.NetworkBridges.Add(endpoint.Url);
+            _settings.Save();
+        }
+
+        await RefreshDevicesAsync();
+        SelectedDevice = Devices.FirstOrDefault(d => d.AdapterId == NetworkAdapter.AdapterId && d.DeviceId == endpoint.Url) ?? SelectedDevice;
+        StatusText = $"Added {endpoint.DisplayName}. The bitrate is set on the Linux side; the one chosen here only feeds the bus-load figure.";
+    }
+
+    private bool CanForgetBridge() => CanEditSettings && SelectedDevice?.AdapterId == NetworkAdapter.AdapterId;
+
+    [RelayCommand(CanExecute = nameof(CanForgetBridge))]
+    private async Task ForgetBridgeAsync()
+    {
+        string url = SelectedDevice!.DeviceId;
+        _settings.NetworkBridges.RemoveAll(b => string.Equals(b, url, StringComparison.OrdinalIgnoreCase));
+        _settings.Save();
+        await RefreshDevicesAsync();
+        StatusText = $"Removed {url} from the device list (a server still sending beacons shows up again).";
     }
 
     /// <summary>The Diagnostics tab.</summary>
@@ -173,7 +228,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     ];
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(ForgetBridgeCommand))]
     public partial DeviceInfo? SelectedDevice { get; set; }
 
     [ObservableProperty]
@@ -366,6 +421,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         SelectedDevice = Devices.FirstOrDefault(d => $"{d.AdapterId}/{d.DeviceId}" == previous) ?? Devices.FirstOrDefault();
+        if (_network.BeaconProblem is { } beacon) StatusText = beacon;
         string[] missing = _adapters.Where(a => !a.IsAvailable).Select(a => a.DisplayName).ToArray();
         AdapterNote = missing.Length == 0 ? string.Empty : $"No driver for: {string.Join(", ", missing)}";
     }
@@ -379,10 +435,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         AdapterCapabilities caps = value?.Capabilities ?? new AdapterCapabilities();
         Refill(NominalBitrates, caps.FixedNominalBitrates ?? AnyNominalBitrates);
         Refill(DataBitrates, caps.FixedDataBitrates ?? AnyDataBitrates);
-        if (!NominalBitrates.Contains(SelectedNominalBitrate)) SelectedNominalBitrate = NominalBitrates.Contains(500_000) ? 500_000 : NominalBitrates.FirstOrDefault();
+        if (caps.IsLin && SelectedNominalBitrate > 20_000) SelectedNominalBitrate = 19_200; // coming from a CAN device
+        if (!NominalBitrates.Contains(SelectedNominalBitrate)) SelectedNominalBitrate = NominalBitrates.Contains(500_000) ? 500_000 : NominalBitrates.Contains(19_200) ? 19_200 : NominalBitrates.FirstOrDefault();
         if (!DataBitrates.Contains(SelectedDataBitrate)) SelectedDataBitrate = DataBitrates.Contains(2_000_000) ? 2_000_000 : DataBitrates.FirstOrDefault();
         CanUseFd = caps.SupportsFd;
         CanUseXl = caps.SupportsXl;
+        SendHint = caps.IsLin ? LinSendHint : CanSendHint;
+        if (caps.IsLin && !SendText.StartsWith('L')) SendText = "L20#R";
+        else if (!caps.IsLin && SendText.StartsWith('L')) SendText = "123#DEADBEEF";
         if (!CanUseFd) FdEnabled = false;
         if (!CanUseXl) XlEnabled = false;
     }
@@ -433,6 +493,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 : $"Connected: {device.DisplayName}, {Describe(config)}";
             if (channel is SlcanChannel { FirmwareVersion: { } version }) StatusText += $", firmware {version}";
             if (channel is VectorChannel { HasInitAccess: false }) StatusText += "; another application set this channel up, so its bitrate applies";
+            if (adapter is NetworkAdapter) StatusText += "; the bitrate is whatever the Linux interface is set to";
+            if (channel is PlinChannel plin) StatusText += plin.IsMaster ? ", LIN master" : ", LIN slave (listen only)";
             Transmit.OnChannelChanged();
         }
         catch (Exception ex)
@@ -630,7 +692,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 () => LogFormats.ReadFrames(path),
                 async (frame, ct) =>
                 {
-                    if (!CanSendOn(config, frame))
+                    if (!CanSendOn(config, channel.Device.Capabilities.IsLin, frame))
                     {
                         Interlocked.Increment(ref skipped);
                         return;
@@ -664,6 +726,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Transmit.Shutdown();
         Scripts.Shutdown();
         Diagnostics.Shutdown();
+        _canOpen.Shutdown();
         await CloseChannelAsync();
         if (_recorder is { } recorder)
         {
@@ -673,6 +736,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         await _dispatcher.DisposeAsync();
+        _network.Dispose();
     }
 
     private async Task CloseChannelAsync()
@@ -725,6 +789,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         FeedHistory();
         Scripts.Refresh();
         Diagnostics.Refresh();
+        _canOpen.Refresh();
         if (!Paused)
         {
             AppendNewRows();
@@ -872,8 +937,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         CountersText = counters;
     }
 
-    private static bool CanSendOn(BusConfig config, CanFrame frame) =>
+    private static bool CanSendOn(BusConfig config, bool lin, CanFrame frame) =>
         !frame.IsError
+        && frame.IsLin == lin
         && (frame.Format != FrameFormat.Fd || config.FdEnabled)
         && (frame.Format != FrameFormat.Xl || config.XlEnabled);
 
@@ -881,14 +947,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         skipped > 0 ? $" ({skipped:N0} frames this format cannot hold were left out)" : string.Empty;
 
     private static string ReplaySkippedNote(long skipped) =>
-        skipped > 0 ? $" ({skipped:N0} error, FD or XL frames this bus cannot send were left out)" : string.Empty;
+        skipped > 0 ? $" ({skipped:N0} error, FD, XL or LIN frames this bus cannot send were left out)" : string.Empty;
 
     private static string DroppedNote(long dropped) =>
         dropped > 0 ? $"; {dropped:N0} lost because the disk could not keep up" : string.Empty;
 
     private static string Describe(BusConfig c)
     {
-        string text = $"{c.NominalBitrate / 1000.0:0.###} kbit/s";
+        string text = c.NominalBitrate < 50_000 ? $"{c.NominalBitrate:N0} baud" : $"{c.NominalBitrate / 1000.0:0.###} kbit/s";
         if (c.FdEnabled) text += $", FD data {c.DataBitrate / 1_000_000.0:0.###} Mbit/s";
         if (c.XlEnabled) text += ", XL";
         if (c.ListenOnly) text += ", listen-only";

@@ -11,4 +11,7 @@ public interface IFileDialogs
 
     /// <returns>The chosen DBC file, or null when cancelled.</returns>
     string? PickDbcToOpen();
+
+    /// <summary>Asks for an EDS or DCF file; null when cancelled.</summary>
+    string? PickEdsToOpen();
 }

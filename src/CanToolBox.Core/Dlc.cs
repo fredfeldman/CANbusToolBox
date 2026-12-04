@@ -17,6 +17,7 @@ public static class Dlc
             FrameFormat.Classic when dlc is >= 0 and <= 15 => Math.Min(dlc, 8),
             FrameFormat.Fd when dlc is >= 0 and <= 15 => FdLengths[dlc],
             FrameFormat.Xl when dlc is >= 0 and <= 2047 => dlc + 1,
+            FrameFormat.Lin when dlc is >= 0 and <= 8 => dlc,
             _ => throw new ArgumentOutOfRangeException(nameof(dlc), dlc, $"Invalid DLC for {format}."),
         };
     }
@@ -27,7 +28,7 @@ public static class Dlc
     {
         switch (format)
         {
-            case FrameFormat.Classic when length is >= 0 and <= 8:
+            case FrameFormat.Classic or FrameFormat.Lin when length is >= 0 and <= 8:
                 return length;
             case FrameFormat.Fd:
                 int index = Array.IndexOf(FdLengths, length);

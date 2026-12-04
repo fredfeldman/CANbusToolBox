@@ -5,6 +5,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\..\samples\ctb-demo-io.eds" LogicalName="CanToolBox.Diagnostics.ctb-demo-io.eds" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="CanToolBox.Tests" />
   </ItemGroup>
 

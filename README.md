@@ -30,8 +30,9 @@ To try it without hardware, pick **Virtual: demo traffic** and press Connect. **
 | Vector BLF | `.blf` | ✓ | ✓ | CAN, CAN FD and error frames; compressed |
 | Vector ASC | `.asc` | ✓ | ✓ | Reads hex and decimal, absolute and relative timestamps, symbolic names |
 | PEAK TRC | `.trc` | ✓ (1.x, 2.x) | ✓ (2.1) | |
-| CSV | `.csv` | ✓ | ✓ | One row per frame; the only format that keeps CAN XL frames |
-| candump | `.log` | ✓ | ✓ | `candump -L` format; channel 1 is `can0` |
+| ASAM MDF 4 | `.mf4` | ✓ | ✓ | Bus logging (CAN, CAN FD, error and LIN frames). Reads sorted and unsorted files, zipped blocks and list blocks |
+| CSV | `.csv` | ✓ | ✓ | One row per frame; keeps CAN XL and LIN frames |
+| candump | `.log` | ✓ | ✓ | `candump -L` format; channel 1 is `can0`. Keeps CAN XL |
 
 ## Filter syntax
 
@@ -43,7 +44,7 @@ Type into the Filter box; it applies to Trace and Per ID (the recording always g
 | `18FEF100` | 29-bit ID (8 digits) |
 | `100-1FF` | ID range |
 | `!7DF`, `!100-1FF` | Hide these IDs |
-| `classic`, `fd`, `xl`, `rtr`, `err` | Frame kinds |
+| `classic`, `fd`, `xl`, `lin`, `rtr`, `err` | Frame kinds |
 | `std`, `ext` | 11-bit or 29-bit IDs |
 | `rx`, `tx` | Direction |
 | `ch2` | Channel |
@@ -125,6 +126,30 @@ public sealed class MyEcuKey : CanToolBox.Diagnostics.ISeedKeyAlgorithm
 }
 ```
 
+## CANopen
+
+The **CANopen** tab is a small CANopen master. Connect to **Virtual: demo traffic** to try it: that bus has a demo node 5 (its EDS is `samples/ctb-demo-io.eds`, loaded by itself on the demo device).
+
+- The node table fills from boot-ups and heartbeats, with each node's NMT state. Send NMT commands to one node or all (node 0), and SYNC.
+- **EDS…** loads an EDS or DCF that names the objects and their types. Read or write one object by expedited or segmented SDO, or **Read all** objects the EDS lists. Aborts are shown with their meaning.
+- **Read mapping from node** asks the node for its TPDO mappings; after that, received PDOs are decoded into values with names.
+- Emergencies (EMCY) are logged with their error code's meaning.
+
+On the demo node, start it with NMT, then send `205#FF` (RPDO1, all outputs on) to see an emergency.
+
+## LIN
+
+LIN frames are their own frame type. Use a PEAK PLIN-USB (PLIN driver and PLinApi.dll), or **Virtual: LIN demo**, which runs a schedule of three frames and answers diagnostic requests on 3C/3D. LIN devices offer the LIN baud rates and start at 19,200. As master the app sends headers and frames; with **Listen only** a PLIN joins as a slave and only listens. Error rows say what went wrong (no response, checksum, parity, …).
+
+## Network bridges (Linux SocketCAN)
+
+Type a URL in the **Network bridge** box on the toolbar and press **Add**; it then appears in the device list and is kept for next time. **Forget** removes the selected bridge.
+
+- `socketcand://host[:29536]/can0` connects to a [socketcand](https://github.com/linux-can/socketcand) server in raw mode. Classic CAN only, no remote frames. Servers on the local network that send beacons are listed by themselves.
+- `cannelloni://host[:20000][?local=20000]` exchanges UDP packets with [cannelloni](https://github.com/mguentner/cannelloni). Classic CAN and CAN FD.
+
+The bitrate is set on the Linux side; the bridge cannot change it.
+
 ## Supported hardware
 
 | Adapter | How it is found | Notes |
@@ -135,30 +160,36 @@ public sealed class MyEcuKey : CanToolBox.Diagnostics.ISeedKeyAlgorithm
 | candleLight, CANable with candleLight firmware, other gs_usb devices | WinUSB interface of a gs_usb device | No extra driver (Windows binds WinUSB itself). CAN FD if the firmware supports it, hardware timestamps, bus errors, termination. One channel per device at a time. |
 | PEAK PCAN-USB, PCAN-USB FD, PCAN-USB Pro (FD) | PCAN-Basic | Install PEAK's driver; PCANBasic.dll comes with it. Classic and FD. |
 | Kvaser | CANlib | Install Kvaser's driver (canlib32.dll). Classic and FD. |
+| PEAK PLIN-USB | PLIN-API | Install PEAK's PLIN driver; PLinApi.dll comes with it. LIN master or slave. |
+| socketcand / cannelloni on Linux | URL added by hand, or socketcand beacons | See *Network bridges* |
 | Vector VN16xx and others | XL Driver Library | Install Vector's driver and vxlapi64.dll. Without init access (another application owns the channel), it joins at the bus's own bitrate. |
 
 If a vendor's library is missing, that adapter is skipped and the status bar says which ones.
-The PEAK, Kvaser, Vector and gs_usb adapters have not yet been tested with real hardware.
+The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been tested with real hardware, nor the bridges with real socketcand or cannelloni servers.
 
 ## Layout
 
 | Project | What it holds |
 |---|---|
-| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text |
-| `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator and the demo ECU's bus node |
+| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text, LIN protected IDs and checksums |
+| `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator, the demo ECU's and CANopen node's bus node, the LIN demo |
 | `src/CanToolBox.Adapters.Slcan` | SLCAN / Lawicel serial adapters (CANable, USBtin, …) |
 | `src/CanToolBox.Adapters.GsUsb` | candleLight / gs_usb over WinUSB |
 | `src/CanToolBox.Adapters.Pcan` | PEAK PCAN-Basic |
 | `src/CanToolBox.Adapters.Kvaser` | Kvaser CANlib |
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
+| `src/CanToolBox.Adapters.Network` | socketcand and cannelloni bridges to Linux SocketCAN |
+| `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
 | `src/CanToolBox.Dbc` | DBC parser, signal decoding and encoding, signal history for plots |
-| `src/CanToolBox.Diagnostics` | ISO-TP, UDS client, OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU |
+| `src/CanToolBox.Diagnostics` | ISO-TP, UDS client, OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
-| `src/CanToolBox.Logging` | Log readers and writers (BLF, ASC, TRC, CSV, candump), recorder, log playback device |
+| `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `tests/CanToolBox.Tests` | xUnit tests |
-| `samples` | `demo.dbc` for the demo device |
+| `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node |
 
 ## Send box syntax
 
 The same as Linux `cansend`: `123#DEADBEEF` (11-bit ID), `1F334455#11` (8 hex digits = 29-bit ID), `123#R` (remote frame), `123##1AABB` (CAN FD; the digit after `##` is flags: 1 = bit-rate switch, 2 = ESI).
+
+CAN XL in the can-utils form `45123#81:07:12345678#112233` (VCID 45, priority ID 123, flags, SDU type, acceptance field, data). LIN: `L12#0102` (enhanced checksum), `L12#0102_c` (classic checksum), `L20#R` (header only; a slave answers).

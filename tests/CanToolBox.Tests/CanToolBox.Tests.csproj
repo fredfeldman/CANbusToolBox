@@ -31,6 +31,8 @@
     <ProjectReference Include="..\..\src\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Scripting\CanToolBox.Scripting.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Diagnostics\CanToolBox.Diagnostics.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Adapters.Network\CanToolBox.Adapters.Network.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Adapters.Plin\CanToolBox.Adapters.Plin.csproj" />
   </ItemGroup>
 
 </Project>

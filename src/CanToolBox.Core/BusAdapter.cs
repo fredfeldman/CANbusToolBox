@@ -7,6 +7,9 @@ public sealed record AdapterCapabilities
 {
     public bool SupportsFd { get; init; }
     public bool SupportsXl { get; init; }
+
+    /// <summary>The channel is a LIN bus: it carries <see cref="FrameFormat.Lin"/> frames only, and the nominal bitrate is the LIN baud rate.</summary>
+    public bool IsLin { get; init; }
     public bool HardwareTimestamps { get; init; }
     public bool ListenOnly { get; init; }
     public bool SwitchableTermination { get; init; }

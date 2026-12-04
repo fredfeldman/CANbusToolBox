@@ -2,7 +2,9 @@
   <Folder Name="/src/">
     <Project Path="src/CanToolBox.Adapters.GsUsb/CanToolBox.Adapters.GsUsb.csproj" />
     <Project Path="src/CanToolBox.Adapters.Kvaser/CanToolBox.Adapters.Kvaser.csproj" />
+    <Project Path="src/CanToolBox.Adapters.Network/CanToolBox.Adapters.Network.csproj" />
     <Project Path="src/CanToolBox.Adapters.Pcan/CanToolBox.Adapters.Pcan.csproj" />
+    <Project Path="src/CanToolBox.Adapters.Plin/CanToolBox.Adapters.Plin.csproj" />
     <Project Path="src/CanToolBox.Adapters.Slcan/CanToolBox.Adapters.Slcan.csproj" />
     <Project Path="src/CanToolBox.Adapters.Vector/CanToolBox.Adapters.Vector.csproj" />
     <Project Path="src/CanToolBox.Adapters.Virtual/CanToolBox.Adapters.Virtual.csproj" />

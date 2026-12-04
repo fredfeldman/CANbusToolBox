@@ -11,6 +11,9 @@ public enum FrameFormat : byte
 
     /// <summary>CAN XL, 1 to 2048 data bytes, 11-bit priority ID plus SDT/VCID/AF fields.</summary>
     Xl = 2,
+
+    /// <summary>A LIN frame (ISO 17987 / LIN 2.x): 6-bit ID, 0 to 8 data bytes. Carried on LIN channels only.</summary>
+    Lin = 3,
 }
 
 [Flags]
@@ -35,6 +38,9 @@ public enum FrameFlags : ushort
 
     /// <summary>CAN XL simple extended content flag.</summary>
     SimpleExtendedContent = 1 << 5,
+
+    /// <summary>LIN frame protected by the classic checksum (data only, LIN 1.x) instead of the enhanced one.</summary>
+    LinClassicChecksum = 1 << 6,
 }
 
 public enum FrameDirection : byte

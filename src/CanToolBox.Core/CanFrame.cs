@@ -20,6 +20,8 @@ public sealed record CanFrame
     public const int MaxClassicLength = 8;
     public const int MaxFdLength = 64;
     public const int MaxXlLength = 2048;
+    public const uint MaxLinId = 0x3F;
+    public const int MaxLinLength = 8;
 
     private CanFrame(FrameFormat format, uint id, FrameFlags flags, int dlc, ReadOnlyMemory<byte> data, XlFields xl)
     {
@@ -63,6 +65,10 @@ public sealed record CanFrame
     public bool BitRateSwitch => (Flags & FrameFlags.BitRateSwitch) != 0;
     public bool ErrorStateIndicator => (Flags & FrameFlags.ErrorStateIndicator) != 0;
     public int Length => Data.Length;
+    public bool IsLin => Format == FrameFormat.Lin;
+
+    /// <summary>A Classic or FD frame: what CAN protocols such as ISO-TP, J1939 and CANopen run on.</summary>
+    public bool IsCanData => Format is FrameFormat.Classic or FrameFormat.Fd && !IsError && !IsRemote;
 
     /// <summary>A Classic CAN data frame.</summary>
     /// <param name="dlc">Optional DLC of 9–15, allowed only with 8 data bytes; otherwise the DLC equals the length.</param>
@@ -131,6 +137,40 @@ public sealed record CanFrame
         return new CanFrame(FrameFormat.Xl, priorityId, flags, data.Length - 1, data, fields);
     }
 
+    /// <summary>A LIN frame: header and response with 0–8 data bytes.</summary>
+    /// <param name="classicChecksum">The response uses the LIN 1.x classic checksum. IDs 0x3C–0x3F always do.</param>
+    public static CanFrame Lin(uint id, ReadOnlyMemory<byte> data, bool classicChecksum = false)
+    {
+        CheckLinId(id);
+        if (data.Length > MaxLinLength)
+        {
+            throw new ArgumentException($"A LIN frame carries at most {MaxLinLength} bytes, not {data.Length}.", nameof(data));
+        }
+
+        FrameFlags flags = classicChecksum || LinBus.AlwaysClassic(id) ? FrameFlags.LinClassicChecksum : FrameFlags.None;
+        return new CanFrame(FrameFormat.Lin, id, flags, data.Length, data, default);
+    }
+
+    /// <summary>A LIN header without a response: the master asks a slave to answer.</summary>
+    /// <param name="expectedLength">How many bytes the answer should have, when known (0 = unknown).</param>
+    public static CanFrame LinHeader(uint id, int expectedLength = 0)
+    {
+        CheckLinId(id);
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedLength);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(expectedLength, MaxLinLength);
+        return new CanFrame(FrameFormat.Lin, id, FrameFlags.Remote, expectedLength, ReadOnlyMemory<byte>.Empty, default);
+    }
+
+    /// <summary>A LIN error (no response, bad checksum, …) for the frame with this ID; the payload is the <see cref="LinError"/> code.</summary>
+    public static CanFrame LinErrorFrame(uint id, LinError error)
+    {
+        CheckLinId(id);
+        return new CanFrame(FrameFormat.Lin, id, FrameFlags.Error, 1, new[] { (byte)error }, default);
+    }
+
+    /// <summary>What went wrong, for a LIN error frame.</summary>
+    public LinError LinErrorKind => IsLin && IsError && Length > 0 ? (LinError)Data.Span[0] : LinError.None;
+
     /// <summary>A bus-error report. The payload holds adapter-specific error details, if any.</summary>
     public static CanFrame ErrorFrame(ReadOnlyMemory<byte> details = default)
     {
@@ -160,7 +200,7 @@ public sealed record CanFrame
     }
 
     /// <summary>The ID as hex: 3 digits for 11-bit IDs, 8 digits for 29-bit IDs.</summary>
-    public string IdText => IsExtended ? Id.ToString("X8") : Id.ToString("X3");
+    public string IdText => IsLin ? Id.ToString("X2") : IsExtended ? Id.ToString("X8") : Id.ToString("X3");
 
     /// <summary>The payload as space-separated hex bytes.</summary>
     public string DataText(int maxBytes = int.MaxValue)
@@ -180,12 +220,18 @@ public sealed record CanFrame
 
     public override string ToString()
     {
+        if (IsLin && IsError) return $"LIN {Id:X2} ERROR {LinErrorKind}";
         if (IsError) return $"ERROR {DataText()}";
         return Format switch
         {
             FrameFormat.Xl => $"XL {Id:X3} SDT={Xl.Sdt:X2} VCID={Xl.Vcid:X2} AF={Xl.AcceptanceField:X8} [{Length}] {DataText(16)}",
             _ => CandumpText.Format(this),
         };
+    }
+
+    private static void CheckLinId(uint id)
+    {
+        if (id > MaxLinId) throw new ArgumentOutOfRangeException(nameof(id), id, "A LIN ID has 6 bits (0–0x3F).");
     }
 
     private static void CheckId(uint id, bool extended)

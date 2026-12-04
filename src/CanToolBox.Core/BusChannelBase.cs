@@ -113,6 +113,8 @@ public abstract class BusChannelBase : IBusChannel
             throw new InvalidOperationException("The channel is listen-only.");
         if (frame.IsError)
             throw new InvalidOperationException("Error frames cannot be sent.");
+        if (frame.IsLin != Device.Capabilities.IsLin)
+            throw new InvalidOperationException(frame.IsLin ? "LIN frames need a LIN channel." : "A LIN channel carries LIN frames only.");
         if (frame.Format == FrameFormat.Fd && !Config.FdEnabled)
             throw new InvalidOperationException("CAN FD is not enabled on this channel.");
         if (frame.Format == FrameFormat.Xl && !Config.XlEnabled)

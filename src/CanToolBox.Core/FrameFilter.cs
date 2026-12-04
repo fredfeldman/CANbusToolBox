@@ -46,7 +46,7 @@ public sealed class FrameFilter
             string term = raw.ToLowerInvariant();
             switch (term)
             {
-                case "classic" or "can" or "fd" or "xl" or "rtr" or "err" or "error":
+                case "classic" or "can" or "fd" or "xl" or "lin" or "rtr" or "err" or "error":
                     f._kinds.Add(term switch { "can" => "classic", "error" => "err", _ => term });
                     continue;
                 case "std":
@@ -86,7 +86,7 @@ public sealed class FrameFilter
             bool exclude = term.StartsWith('!');
             if (!TryParseIdRange(exclude ? term[1..] : term, out IdRange range))
             {
-                error = $"'{raw}' is not a filter term. Use IDs (123, 100-1FF, !123), fd, classic, xl, rtr, err, std, ext, rx, tx, ch1 or data=11..33.";
+                error = $"'{raw}' is not a filter term. Use IDs (123, 100-1FF, !123), fd, classic, xl, lin, rtr, err, std, ext, rx, tx, ch1 or data=11..33.";
                 filter = null;
                 return false;
             }
@@ -109,12 +109,12 @@ public sealed class FrameFilter
         {
             string kind = frame.IsError ? "err"
                 : frame.IsRemote ? "rtr"
-                : frame.Format switch { FrameFormat.Fd => "fd", FrameFormat.Xl => "xl", _ => "classic" };
+                : frame.Format switch { FrameFormat.Fd => "fd", FrameFormat.Xl => "xl", FrameFormat.Lin => "lin", _ => "classic" };
             // An RTR is also a classic frame.
             if (!_kinds.Contains(kind) && !(kind == "rtr" && _kinds.Contains("classic"))) return false;
         }
 
-        if (!frame.IsError)
+        if (!frame.IsError || frame.IsLin) // a LIN error belongs to the frame ID it happened on
         {
             if (_include.Count > 0 && !_include.Exists(r => r.Contains(frame))) return false;
             if (_exclude.Exists(r => r.Contains(frame))) return false;

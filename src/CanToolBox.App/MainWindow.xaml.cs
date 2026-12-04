@@ -62,6 +62,10 @@ public partial class MainWindow : Window, IFileDialogs
         {
             if (_viewModel.Diagnostics.LogLines.Count > 0) DiagLog.ScrollIntoView(_viewModel.Diagnostics.LogLines[^1]);
         };
+        _viewModel.CanOpen.LinesAdded += (_, _) =>
+        {
+            if (_viewModel.CanOpen.LogLines.Count > 0) CanOpenLog.ScrollIntoView(_viewModel.CanOpen.LogLines[^1]);
+        };
         ScriptEditor.InputBindings.Add(new KeyBinding(scripts.SaveCommand, Key.S, ModifierKeys.Control));
         ScriptEditor.InputBindings.Add(new KeyBinding(scripts.RunCommand, Key.F5, ModifierKeys.None));
         ScriptEditor.InputBindings.Add(new KeyBinding(scripts.StopCommand, Key.F5, ModifierKeys.Shift));
@@ -100,6 +104,19 @@ public partial class MainWindow : Window, IFileDialogs
             FileName = suggestedName,
             AddExtension = true,
             OverwritePrompt = true,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    public string? PickEdsToOpen()
+    {
+        string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");
+        var dialog = new OpenFileDialog
+        {
+            Title = "Load a CANopen EDS file",
+            Filter = "CANopen device descriptions (*.eds;*.dcf)|*.eds;*.dcf|All files (*.*)|*.*",
+            CheckFileExists = true,
+            InitialDirectory = System.IO.Directory.Exists(samples) ? samples : string.Empty,
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }

@@ -22,6 +22,16 @@ public sealed class TraceRow
         Channel = frame.Channel.ToString(CultureInfo.InvariantCulture);
         Direction = frame.Direction == FrameDirection.Rx ? "Rx" : "Tx";
 
+        if (frame.IsLin && frame.IsError)
+        {
+            Id = frame.IdText;
+            Type = "LIN error";
+            Dlc = string.Empty;
+            Length = string.Empty;
+            Data = LinErrorText(frame.LinErrorKind);
+            return;
+        }
+
         if (frame.IsError)
         {
             Id = "-";
@@ -37,6 +47,8 @@ public sealed class TraceRow
         {
             FrameFormat.Fd => frame.BitRateSwitch ? "FD BRS" : "FD",
             FrameFormat.Xl => $"XL SDT {frame.Xl.Sdt:X2} VCID {frame.Xl.Vcid:X2} AF {frame.Xl.AcceptanceField:X8}",
+            FrameFormat.Lin when frame.IsRemote => "LIN header",
+            FrameFormat.Lin => frame.Flags.HasFlag(FrameFlags.LinClassicChecksum) ? "LIN classic" : "LIN",
             _ when frame.IsRemote => "CAN RTR",
             _ => "CAN",
         };
@@ -68,4 +80,15 @@ public sealed class TraceRow
         if (message is null || frame.IsRemote) return string.Empty;
         return string.Join("   ", message.Decode(frame.Data.Span).Select(d => $"{d.Signal.Name}={d.Text}"));
     }
+
+    private static string LinErrorText(LinError error) => error switch
+    {
+        LinError.NoResponse => "no response",
+        LinError.Checksum => "checksum error",
+        LinError.Parity => "ID parity error",
+        LinError.Sync => "sync error",
+        LinError.Bit => "bit error (collision or short)",
+        LinError.IncompleteResponse => "response incomplete",
+        _ => "error",
+    };
 }

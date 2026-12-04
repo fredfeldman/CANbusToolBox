@@ -4,6 +4,7 @@ using System.Text;
 using CanToolBox.Adapters.GsUsb;
 using CanToolBox.Adapters.Kvaser;
 using CanToolBox.Adapters.Pcan;
+using CanToolBox.Adapters.Plin;
 using CanToolBox.Adapters.Vector;
 using CanToolBox.Core;
 
@@ -12,7 +13,7 @@ namespace CanToolBox.Tests;
 /// <summary>Without the vendor driver the adapter must hide itself quietly, never crash.</summary>
 public class AdapterAvailabilityTests
 {
-    public static TheoryData<IBusAdapter> VendorAdapters => [new PcanAdapter(), new KvaserAdapter(), new VectorAdapter(), new GsUsbAdapter()];
+    public static TheoryData<IBusAdapter> VendorAdapters => [new PcanAdapter(), new KvaserAdapter(), new VectorAdapter(), new GsUsbAdapter(), new PlinAdapter()];
 
     [Theory]
     [MemberData(nameof(VendorAdapters))]

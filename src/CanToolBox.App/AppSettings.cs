@@ -11,6 +11,9 @@ public sealed class AppSettings
     /// <summary>DBC files to load at start, in order.</summary>
     public List<string> DbcFiles { get; set; } = [];
 
+    /// <summary>Network bridges the user added, as socketcand:// or cannelloni:// URLs.</summary>
+    public List<string> NetworkBridges { get; set; } = [];
+
     public static AppSettings Load()
     {
         try

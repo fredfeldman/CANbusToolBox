@@ -6,12 +6,14 @@ namespace CanToolBox.Adapters.Virtual;
 /// <summary>
 /// Software-only channels for tests and demos. "Virtual 1" and "Virtual 2" share one bus,
 /// so a frame sent on one arrives on the other. "Demo traffic" opens a private bus with a
-/// <see cref="DemoTrafficGenerator"/> on it.
+/// <see cref="DemoTrafficGenerator"/>, a diagnostic ECU and a CANopen I/O node on it. "LIN demo" opens a
+/// private LIN bus with a simulated master and two slaves.
 /// </summary>
 public sealed class VirtualAdapter : IBusAdapter
 {
     public const string AdapterId = "virtual";
     public const string DemoDeviceId = "demo";
+    public const string LinDemoDeviceId = "lin-demo";
     public const string SharedBusName = "virtual-A";
 
     private static readonly AdapterCapabilities Capabilities = new()
@@ -20,6 +22,13 @@ public sealed class VirtualAdapter : IBusAdapter
         SupportsXl = true,
         HardwareTimestamps = false,
         ListenOnly = true,
+    };
+
+    private static readonly AdapterCapabilities LinCapabilities = new()
+    {
+        IsLin = true,
+        ListenOnly = true,
+        FixedNominalBitrates = LinBus.Bitrates,
     };
 
     private readonly VirtualBusNetwork _network;
@@ -41,9 +50,12 @@ public sealed class VirtualAdapter : IBusAdapter
             new(AdapterId, DemoDeviceId, "Virtual: demo traffic", Capabilities),
             new(AdapterId, "1", "Virtual 1 (shared bus)", Capabilities),
             new(AdapterId, "2", "Virtual 2 (shared bus)", Capabilities),
+            new(AdapterId, LinDemoDeviceId, "Virtual: LIN demo", LinCapabilities),
         ];
         return ValueTask.FromResult(devices);
     }
+
+    private static readonly DeviceInfo DemoCanOpenDevice = new(AdapterId, "demo-canopen", "Demo CANopen I/O node", new AdapterCapabilities());
 
     private static readonly DeviceInfo DemoEcuDevice = new(AdapterId, "demo-diagnostics", "Demo diagnostic ECU", new AdapterCapabilities { SupportsFd = true });
 
@@ -63,7 +75,13 @@ public sealed class VirtualAdapter : IBusAdapter
             var generator = new DemoTrafficGenerator(bus, config.FdEnabled, config.XlEnabled);
             var ecuNode = new VirtualChannel(bus, DemoEcuDevice, new BusConfig { FdEnabled = true, ReceiveOwnMessages = false });
             var ecu = new DemoEcu(ecuNode);
-            channel = new VirtualChannel(bus, device, config, new Companions(ecu, generator));
+            var ioNode = new DemoCanOpenNode(new VirtualChannel(bus, DemoCanOpenDevice, new BusConfig { ReceiveOwnMessages = false }));
+            channel = new VirtualChannel(bus, device, config, new Companions(ioNode, ecu, generator));
+        }
+        else if (device.DeviceId == LinDemoDeviceId)
+        {
+            VirtualBus bus = new($"lin-demo-{Guid.NewGuid():N}");
+            channel = new VirtualChannel(bus, device, config, new DemoLinNetwork(bus));
         }
         else
         {

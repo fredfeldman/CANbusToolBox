@@ -62,7 +62,10 @@ public static class LogFormats
     public static LogFormat Candump { get; } = new("candump", ".log", "Linux can-utils candump -L",
         (s, o) => new CandumpLogWriter(s, o), s => new CandumpLogReader(s));
 
-    public static IReadOnlyList<LogFormat> All { get; } = [Blf, Asc, Trc, Csv, Candump];
+    public static LogFormat Mf4 { get; } = new("ASAM MF4", ".mf4", "ASAM MDF 4.1 bus logging (CANape, CANoe, asammdf, data loggers); CAN, CAN FD and LIN",
+        (s, o) => new Mf4LogWriter(s, o), s => new Mf4LogReader(s));
+
+    public static IReadOnlyList<LogFormat> All { get; } = [Blf, Mf4, Asc, Trc, Csv, Candump];
 
     /// <summary>The format for a file name's extension.</summary>
     /// <exception cref="NotSupportedException">No format uses that extension.</exception>

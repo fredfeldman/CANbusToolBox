@@ -283,7 +283,7 @@ public sealed class J1939Node : IFrameSink, IDisposable
     public void OnFrame(CanFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        if (frame.Direction != FrameDirection.Rx || !frame.IsExtended || frame.IsError || frame.IsRemote || frame.Format == FrameFormat.Xl) return;
+        if (frame.Direction != FrameDirection.Rx || !frame.IsExtended || !frame.IsCanData) return;
         uint pgn = J1939Id.Pgn(frame.Id);
         byte source = J1939Id.SourceAddress(frame.Id);
         byte destination = J1939Id.DestinationAddress(frame.Id) ?? Global;

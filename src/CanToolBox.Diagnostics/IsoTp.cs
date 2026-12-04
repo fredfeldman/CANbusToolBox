@@ -127,7 +127,7 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
     public void OnFrame(CanFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        if (frame.Direction != FrameDirection.Rx || frame.IsError || frame.IsRemote || frame.Format == FrameFormat.Xl) return;
+        if (frame.Direction != FrameDirection.Rx || !frame.IsCanData) return;
         if (frame.Id != Options.RxId || frame.IsExtended != Options.Extended || frame.Length == 0) return;
         ReadOnlySpan<byte> d = frame.Data.Span;
         switch (d[0] >> 4)

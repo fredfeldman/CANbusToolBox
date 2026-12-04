@@ -23,12 +23,16 @@ public sealed class VirtualChannel : BusChannelBase
     /// <summary>
     /// Called by the bus. A node that has CAN FD or CAN XL switched off cannot receive those frames;
     /// a real controller would signal an error, so the frame is dropped and counted as an adapter error.
+    /// LIN frames reach LIN nodes only, and CAN frames CAN nodes only.
     /// </summary>
     internal void Deliver(CanFrame frame)
     {
         if (IsDisposed) return;
+        bool lin = Device.Capabilities.IsLin;
         bool understood = frame.Format switch
         {
+            FrameFormat.Lin => lin,
+            _ when lin => false,
             FrameFormat.Fd => Config.FdEnabled,
             FrameFormat.Xl => Config.XlEnabled,
             _ => true,
@@ -42,6 +46,12 @@ public sealed class VirtualChannel : BusChannelBase
         {
             UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
         }
+    }
+
+    /// <summary>Puts a frame on the bus without the send checks: simulated nodes use it to report bus errors (such as a LIN slave not answering).</summary>
+    internal void Inject(CanFrame frame)
+    {
+        if (!IsDisposed) _bus.Transmit(this, frame with { Channel = Config.Channel });
     }
 
     protected override ValueTask SendCoreAsync(CanFrame frame, CancellationToken cancellationToken)

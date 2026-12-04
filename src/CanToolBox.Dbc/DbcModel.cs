@@ -420,7 +420,7 @@ public sealed class DbcDatabase : DbcObject
     public DbcMessage? Find(CanFrame frame)
     {
         ArgumentNullException.ThrowIfNull(frame);
-        return frame.IsError || frame.Format == FrameFormat.Xl ? null : Find(frame.Id, frame.IsExtended);
+        return frame.IsError || frame.Format is FrameFormat.Xl or FrameFormat.Lin ? null : Find(frame.Id, frame.IsExtended);
     }
 
     public DbcMessage? FindByName(string name) => _byName.GetValueOrDefault(name);

@@ -12,10 +12,13 @@
     <ProjectReference Include="..\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
     <ProjectReference Include="..\CanToolBox.Scripting\CanToolBox.Scripting.csproj" />
     <ProjectReference Include="..\CanToolBox.Diagnostics\CanToolBox.Diagnostics.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Network\CanToolBox.Adapters.Network.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Plin\CanToolBox.Adapters.Plin.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="..\..\samples\demo.dbc" Link="samples\demo.dbc" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\samples\ctb-demo-io.eds" Link="samples\ctb-demo-io.eds" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

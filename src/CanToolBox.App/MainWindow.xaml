@@ -55,7 +55,7 @@
                 <TextBox x:Name="FilterBox" Width="320" FontFamily="Consolas" VerticalContentAlignment="Center"
                          AutomationProperties.Name="Filter"
                          Text="{Binding FilterText, UpdateSourceTrigger=PropertyChanged}"
-                         ToolTip="IDs: 123 · 100-1FF · !7DF · 18FEF100 (8 digits = 29-bit)&#x0a;Kinds: classic fd xl rtr err · std ext · rx tx · ch2 · data=11..33&#x0a;Same kind of term = OR, different kinds = AND">
+                         ToolTip="IDs: 123 · 100-1FF · !7DF · 18FEF100 (8 digits = 29-bit)&#x0a;Kinds: classic fd xl lin rtr err · std ext · rx tx · ch2 · data=11..33&#x0a;Same kind of term = OR, different kinds = AND">
                     <TextBox.InputBindings>
                         <KeyBinding Key="Enter" Command="{Binding ApplyFilterNowCommand}" />
                     </TextBox.InputBindings>
@@ -75,6 +75,15 @@
                         ToolTip="Load a DBC file to decode signals; load the same file again after editing it" />
                 <TextBlock Style="{StaticResource Label}" Text="{Binding DbcText}" AutomationProperties.Name="DBC files" />
                 <Button Content="✕" Padding="6,2" Command="{Binding UnloadDbcCommand}" ToolTip="Unload all DBC files" />
+            </ToolBar>
+            <ToolBar Band="2">
+                <TextBlock Style="{StaticResource Label}" Text="Network bridge" />
+                <TextBox Width="250" FontFamily="Consolas" VerticalContentAlignment="Center" AutomationProperties.Name="Bridge URL"
+                         Text="{Binding BridgeText, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding CanEditSettings}"
+                         ToolTip="A Linux SocketCAN interface over the network:&#x0a;socketcand://host[:29536]/can0&#x0a;cannelloni://host[:20000][?local=20000]" />
+                <Button Content="Add" Padding="8,2" Command="{Binding AddBridgeCommand}" IsEnabled="{Binding CanEditSettings}" AutomationProperties.Name="Add bridge" />
+                <Button Content="Forget" Padding="8,2" Command="{Binding ForgetBridgeCommand}" AutomationProperties.Name="Forget bridge"
+                        ToolTip="Remove the selected network bridge from the device list" />
             </ToolBar>
         </ToolBarTray>
 
@@ -97,10 +106,10 @@
 
         <DockPanel DockPanel.Dock="Bottom" Margin="4">
             <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" Text="Send" />
-            <Button DockPanel.Dock="Right" Content="Send" Padding="12,2" Command="{Binding SendCommand}" />
-            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Label}" Foreground="Gray"
-                       Text="123#DEADBEEF · 1F334455#11 · 123#R · 123##1AABB (FD, 1 = BRS)" />
-            <TextBox Text="{Binding SendText, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" VerticalContentAlignment="Center">
+            <Button DockPanel.Dock="Right" Content="Send" Padding="12,2" Command="{Binding SendCommand}" AutomationProperties.Name="Send frame" />
+            <TextBlock DockPanel.Dock="Right" Style="{StaticResource Label}" Foreground="Gray" Text="{Binding SendHint}" />
+            <TextBox Text="{Binding SendText, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" VerticalContentAlignment="Center"
+                     AutomationProperties.Name="Frame to send">
                 <TextBox.InputBindings>
                     <KeyBinding Key="Enter" Command="{Binding SendCommand}" />
                 </TextBox.InputBindings>
@@ -459,6 +468,152 @@
                                     <TextBlock Style="{StaticResource Label}" Text="Requests and responses" />
                                 </DockPanel>
                                 <ListBox x:Name="DiagLog" ItemsSource="{Binding LogLines}" FontFamily="Consolas" AutomationProperties.Name="Diagnostics log">
+                                    <ListBox.ItemTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal">
+                                                <TextBlock Text="{Binding Time}" Foreground="Gray" Margin="0,0,8,0" />
+                                                <TextBlock Text="{Binding Direction}" Width="16" />
+                                                <TextBlock Text="{Binding Text}">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsError}" Value="True">
+                                                                    <Setter Property="Foreground" Value="Firebrick" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListBox.ItemTemplate>
+                                </ListBox>
+                            </DockPanel>
+                        </Grid>
+                    </Grid>
+                </TabItem>
+                <TabItem Header="CANopen" DataContext="{Binding CanOpen}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="470" MinWidth="300" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="Padding" Value="8,2" />
+                            </Style>
+                            <Style TargetType="TextBox">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="VerticalContentAlignment" Value="Center" />
+                                <Setter Property="FontFamily" Value="Consolas" />
+                            </Style>
+                        </Grid.Resources>
+                        <DockPanel Margin="4">
+                            <GroupBox DockPanel.Dock="Top" Header="Network management" Padding="4">
+                                <StackPanel>
+                                    <WrapPanel>
+                                        <TextBlock Style="{StaticResource Label}" Text="NMT to node" />
+                                        <TextBox Width="36" Text="{Binding NmtNodeText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="NMT node" ToolTip="0 = every node" />
+                                        <Button Content="Start" Command="{Binding SendNmtCommand}" CommandParameter="Start" AutomationProperties.Name="NMT start" />
+                                        <Button Content="Stop" Command="{Binding SendNmtCommand}" CommandParameter="Stop" AutomationProperties.Name="NMT stop" />
+                                        <Button Content="Pre-op" Command="{Binding SendNmtCommand}" CommandParameter="Enter pre-operational" AutomationProperties.Name="NMT pre-operational" />
+                                        <Button Content="Reset node" Command="{Binding SendNmtCommand}" CommandParameter="Reset node" AutomationProperties.Name="NMT reset node" />
+                                        <Button Content="Reset comm" Command="{Binding SendNmtCommand}" CommandParameter="Reset communication" AutomationProperties.Name="NMT reset communication" />
+                                    </WrapPanel>
+                                    <WrapPanel>
+                                        <Button Content="SYNC" Command="{Binding SendSyncCommand}" ToolTip="Send one SYNC (080)" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </GroupBox>
+                            <GroupBox DockPanel.Dock="Top" Header="SDO and PDO" Padding="4" Margin="0,6,0,0">
+                                <StackPanel>
+                                    <WrapPanel>
+                                        <TextBlock Style="{StaticResource Label}" Text="Node" />
+                                        <TextBox Width="36" Text="{Binding NodeText, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="SDO node" />
+                                        <Button Content="EDS…" Command="{Binding LoadEdsCommand}" ToolTip="Load the node's EDS or DCF to name its objects and decode its PDOs" />
+                                        <TextBlock Style="{StaticResource Label}" Text="{Binding EdsText}" TextTrimming="CharacterEllipsis" MaxWidth="320" />
+                                    </WrapPanel>
+                                    <WrapPanel>
+                                        <TextBlock Style="{StaticResource Label}" Text="Index" />
+                                        <TextBox Width="50" Text="{Binding IndexText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Object index" />
+                                        <TextBlock Style="{StaticResource Label}" Text="Sub" />
+                                        <TextBox Width="36" Text="{Binding SubIndexText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Sub-index" />
+                                        <Button Content="Read" Command="{Binding ReadObjectCommand}" AutomationProperties.Name="SDO read" />
+                                        <Button Content="Write" Command="{Binding WriteObjectCommand}" AutomationProperties.Name="SDO write" />
+                                        <Button Content="Read all" Command="{Binding ReadAllObjectsCommand}" ToolTip="Read every readable object the EDS lists" />
+                                    </WrapPanel>
+                                    <DockPanel>
+                                        <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" Text="Value" />
+                                        <TextBox Text="{Binding ValueText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Object value"
+                                                 ToolTip="Decimal or 0x hex for numbers, text for strings, hex bytes when the type is unknown" />
+                                    </DockPanel>
+                                    <TextBlock Margin="6,0" Foreground="Gray" Text="{Binding SelectedTypeText}" />
+                                    <WrapPanel>
+                                        <TextBlock Style="{StaticResource Label}" Text="TPDO" />
+                                        <TextBox Width="36" Text="{Binding PdoNumberText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="TPDO number" />
+                                        <Button Content="Read mapping from node" Command="{Binding ReadPdoMappingCommand}" />
+                                    </WrapPanel>
+                                </StackPanel>
+                            </GroupBox>
+                            <TextBlock DockPanel.Dock="Bottom" Margin="4,6" TextWrapping="Wrap" Foreground="Gray"
+                                       Text="The &quot;Virtual: demo traffic&quot; device has a CANopen I/O node at node 5; its EDS (samples\ctb-demo-io.eds) is loaded for you there. Start it with NMT to see its PDO." />
+                            <DataGrid ItemsSource="{Binding Objects}" SelectedItem="{Binding SelectedObject}" AutoGenerateColumns="False" IsReadOnly="True"
+                                      HeadersVisibility="Column" Margin="0,6,0,0" AutomationProperties.Name="Object dictionary" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Object" Binding="{Binding Address}" Width="80" FontFamily="Consolas" />
+                                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" />
+                                    <DataGridTextColumn Header="Type" Binding="{Binding TypeName}" Width="110" />
+                                    <DataGridTextColumn Header="Access" Binding="{Binding Access}" Width="50" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                        <GridSplitter Grid.Column="1" HorizontalAlignment="Stretch" />
+                        <Grid Grid.Column="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="5" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="5" />
+                                <RowDefinition Height="2*" />
+                            </Grid.RowDefinitions>
+                            <DataGrid ItemsSource="{Binding Nodes}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                                      AutomationProperties.Name="CANopen nodes" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Node" Binding="{Binding Node}" Width="50" />
+                                    <DataGridTextColumn Header="State" Binding="{Binding State}" Width="110" />
+                                    <DataGridTextColumn Header="Heartbeat" Binding="{Binding LastSeen}" Width="90" />
+                                    <DataGridTextColumn Header="Boot-ups" Binding="{Binding BootUps}" Width="65" />
+                                    <DataGridTextColumn Header="EMCYs" Binding="{Binding Emergencies}" Width="55" />
+                                    <DataGridTextColumn Header="Last emergency" Binding="{Binding LastEmergency}" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" />
+                            <DockPanel Grid.Row="2">
+                                <DockPanel DockPanel.Dock="Top">
+                                    <Button DockPanel.Dock="Right" Content="Clear" Margin="2" Padding="8,2" Command="{Binding ClearPdoValuesCommand}" AutomationProperties.Name="Clear PDO values" />
+                                    <TextBlock Style="{StaticResource Label}" Text="PDO values (mapping from the EDS or read from the node)" />
+                                </DockPanel>
+                                <DataGrid ItemsSource="{Binding PdoValues}" AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column"
+                                          AutomationProperties.Name="PDO values" GridLinesVisibility="Horizontal">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Node" Binding="{Binding Node}" Width="45" />
+                                        <DataGridTextColumn Header="PDO" Binding="{Binding Pdo}" Width="55" />
+                                        <DataGridTextColumn Header="Object" Binding="{Binding Address}" Width="80" FontFamily="Consolas" />
+                                        <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="*" />
+                                        <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="140" FontFamily="Consolas" />
+                                        <DataGridTextColumn Header="Count" Binding="{Binding Count, StringFormat={}{0:N0}}" Width="70" />
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                            </DockPanel>
+                            <GridSplitter Grid.Row="3" HorizontalAlignment="Stretch" />
+                            <DockPanel Grid.Row="4">
+                                <DockPanel DockPanel.Dock="Top">
+                                    <Button DockPanel.Dock="Right" Content="Clear log" Margin="2" Padding="8,2" Command="{Binding ClearLogCommand}" AutomationProperties.Name="Clear CANopen log" />
+                                    <TextBlock Style="{StaticResource Label}" Text="NMT, SDO and emergencies" />
+                                </DockPanel>
+                                <ListBox x:Name="CanOpenLog" ItemsSource="{Binding LogLines}" FontFamily="Consolas" AutomationProperties.Name="CANopen log">
                                     <ListBox.ItemTemplate>
                                         <DataTemplate>
                                             <StackPanel Orientation="Horizontal">
