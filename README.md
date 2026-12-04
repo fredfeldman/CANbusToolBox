@@ -212,3 +212,9 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 The same as Linux `cansend`: `123#DEADBEEF` (11-bit ID), `1F334455#11` (8 hex digits = 29-bit ID), `123#R` (remote frame), `123##1AABB` (CAN FD; the digit after `##` is flags: 1 = bit-rate switch, 2 = ESI).
 
 CAN XL in the can-utils form `45123#81:07:12345678#112233` (VCID 45, priority ID 123, flags, SDU type, acceptance field, data). LIN: `L12#0102` (enhanced checksum), `L12#0102_c` (classic checksum), `L20#R` (header only; a slave answers).
+
+## License
+
+CANbus Tool Box is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for the full text.
+
+The NuGet packages it uses (AvalonEdit, CommunityToolkit.Mvvm, Roslyn scripting, System.IO.Ports, System.Management) are under the MIT license. Hardware vendor drivers (PEAK, Kvaser, Vector) are not part of this project; they are installed separately and loaded at run time.

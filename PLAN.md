@@ -126,7 +126,7 @@ Also added after Phase 6 (2026-12-03): **LDF import.** `LdfParser` reads LIN 1.3
 ## Open questions
 
 1. Project name and namespace: keep "CANbus Tool Box"?
-2. License: open source (which?) or private?
+2. License: decided, GPL-3.0-or-later (see LICENSE).
 3. Which hardware is on your bench right now? That decides the test order after SLCAN.
 4. Plotting library: ScottPlot (recommended, fast, MIT) or LiveCharts2?
 5. Single-window MDI or dockable panes (AvalonDock)? I recommend dockable panes.

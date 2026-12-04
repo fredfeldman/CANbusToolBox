@@ -8,5 +8,6 @@
     <Company>CANbus Tool Box</Company>
     <Product>CANbus Tool Box</Product>
     <Version>0.1.0</Version>
+    <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
   </PropertyGroup>
 </Project>
