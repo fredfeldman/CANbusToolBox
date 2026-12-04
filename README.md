@@ -73,7 +73,7 @@ The panel under the trace keeps a list of frames to send, written in the send bo
 
 ## Scripts
 
-The **Scripts** tab runs C# scripts against the connected bus. Scripts are `.csx` files in `Documents\CANbusToolBox\Scripts`; six examples are added the first time. Pick one and press **▶ Run** (F5); several can run at once. **■ Stop** (Shift+F5) stops the selected one. The console below shows what scripts print and their errors; double-click an error to jump to its line. The **C# >** line runs code right away and keeps variables between lines, for example `Send("123#11")` or `Signal("Speed")`.
+The **Scripts** tab runs C# scripts against the connected bus. Scripts are `.csx` files in `Documents\CANbusToolBox\Scripts`; examples are added the first time (and new ones after an update; deleted examples are not added again). Pick one and press **▶ Run** (F5); several can run at once. **■ Stop** (Shift+F5) stops the selected one. The console below shows what scripts print and their errors; double-click an error to jump to its line. The **C# >** line runs code right away and keeps variables between lines, for example `Send("123#11")` or `Signal("Speed")`.
 
 ```csharp
 // Answer a request, using a DBC for the reply
@@ -103,6 +103,13 @@ Every(10, () =>
 | `Every(ms, action)`, `After(ms, action)` | Timers; `.Cancel()` stops one |
 | `await Delay(ms)` | Waits without blocking handlers and timers |
 | `Now`, `Stopping`, `Stop()`, `IsConnected`, `Dbc` | Seconds since start, a token cancelled on stop, stop yourself, bus state, the DBC files |
+| `OpenUds(0x7E0, 0x7E8, log: true)` | A UDS client: `await uds.ReadDataAsync(0xF190)`, `StartSessionAsync(3)`, `UnlockAsync(1, SeedKey("Demo"))`, `ReadDtcsAsync()`, `RoutineAsync(…)`, `DownloadAsync(address, bytes)`, `UploadAsync(address, size)`, `RequestAsync(Bytes("22 F1 90"))`. `log: true` prints every exchange |
+| `OpenIsoTp(0x7E0, 0x7E8)` | A bare ISO-TP connection: `await tp.SendAsync(bytes)`, `await tp.ReceiveAsync(TimeSpan.FromSeconds(1))`. Also takes `IsoTpOptions` for block size, STmin, FD, padding |
+| `OpenObd()` | An OBD-II client: `ReadVinAsync()`, `ReadPidAsync(0x0C)`, `ReadDtcsAsync(3)` |
+| `SeedKey("name")`, `LoadFirmware(path)`, `new UdsFlasher(uds).FlashAsync(image, options)` | Seed→key algorithms by name, firmware files, and the whole flash sequence |
+| `Hex(bytes)`, `Bytes("22 F1 90")` | Bytes to and from hex text |
+
+Connections opened with `OpenUds`, `OpenIsoTp` and `OpenObd` last until the script ends. A negative response throws `UdsNegativeResponseException` (with `.Code`); catch it to go on.
 
 A script ends when its code has run and it has no handlers or timers left, when it calls `Stop()`, when you stop it, or when it throws. A loop with no `await` in it cannot be stopped until the app closes.
 
@@ -115,6 +122,15 @@ The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to t
 - **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1.
 
 Every request and response is in the log at the bottom right, with negative responses spelled out.
+
+**Flash (UDS download)** writes a firmware file into an ECU. It reads Intel HEX (`.hex`), Motorola S-records (`.s19`, `.s28`, `.s37`, `.srec`, `.mot`) and binaries (`.bin`, placed at the address you give). The sequence:
+1. Extended session, then the programming session.
+2. Unlock with the level and seed→key algorithm above.
+3. For each segment: run the erase routine (FF00, with the segment's address and size), then RequestDownload, TransferData blocks as large as the ECU allows, and RequestTransferExit. A block that gets no answer is sent again with the same counter.
+4. Optionally read each segment back with RequestUpload and compare.
+5. Run the check routine (FF01), then reset the ECU.
+
+Clear the erase or check routine box to skip that step. **Stop** cancels between requests. **Upload to file…** reads memory into a `.bin` file; start the session and unlock first if the ECU needs it. The demo ECU has 192 KB of flash at 0x10000–0x3FFFF and refuses what a real one would: the wrong session, locked, writing into sectors that were not erased, a wrong block counter.
 
 Seed→key algorithms: the demo ECU's is first in the list. For a real ECU, build a .NET DLL that references `CanToolBox.Diagnostics` and has a public class implementing `ISeedKeyAlgorithm`, then put it in `Documents\CANbusToolBox\SeedKey` and restart the app:
 
@@ -181,7 +197,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Adapters.Network` | socketcand and cannelloni bridges to Linux SocketCAN |
 | `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
 | `src/CanToolBox.Dbc` | DBC parser, signal decoding and encoding, signal history for plots |
-| `src/CanToolBox.Diagnostics` | ISO-TP, UDS client, OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
+| `src/CanToolBox.Diagnostics` | ISO-TP, UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder, log playback device |
 | `src/CanToolBox.App` | WPF user interface |

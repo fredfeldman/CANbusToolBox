@@ -51,18 +51,37 @@ public sealed class ScriptLibrary
         }
     }
 
-    /// <summary>Writes the examples the first time the library is used; later deletions are respected.</summary>
+    /// <summary>
+    /// Writes each example once: the first time the library is used, and new examples after an update.
+    /// The marker file lists the examples already added, so deleted ones stay deleted.
+    /// </summary>
     public void AddExamplesOnce()
     {
         string marker = Path.Combine(Folder, ExamplesMarker);
-        if (File.Exists(marker)) return;
+        var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (File.Exists(marker))
+        {
+            string[] lines = File.ReadAllLines(marker);
+            if (lines.Length > 0 && lines[0] == MarkerHeader) added.UnionWith(lines.Skip(1));
+            else added.UnionWith(FirstExamples); // written by an older version, which had only these
+        }
+
+        bool changed = false;
         foreach ((string name, string code) in Examples)
         {
+            if (!added.Add(name)) continue;
+            changed = true;
             if (!Exists(name)) Save(name, code);
         }
 
-        File.WriteAllText(marker, "The example scripts were added once; delete this file to add them again.");
+        if (changed || !File.Exists(marker)) File.WriteAllLines(marker, [MarkerHeader, .. added.Order(StringComparer.OrdinalIgnoreCase)]);
     }
+
+    private const string MarkerHeader = "# Example scripts already added (deleted ones are not added again). Delete this file to add them all again.";
+
+    /// <summary>The examples of the first version, whose marker file did not list names.</summary>
+    private static readonly string[] FirstExamples =
+        ["Hello", "Engine with counter and checksum", "Watch a signal", "Answer an OBD speed request", "Sequence with await", "Count frames per ID"];
 
     /// <summary>The script's file path. Throws for names a file cannot have.</summary>
     public string PathOf(string name)
@@ -166,6 +185,46 @@ public sealed class ScriptLibrary
             }
 
             Stop();
+
+            """,
+        ["UDS requests"] = """
+            // Talks UDS to the demo ECU on "Virtual: demo traffic" (7E0 → 7E8) and prints every exchange.
+            var uds = OpenUds(0x7E0, 0x7E8, log: true);
+            Print("VIN: " + Encoding.ASCII.GetString(await uds.ReadDataAsync(0xF190)));
+            await uds.StartSessionAsync(3);
+            await uds.UnlockAsync(1, SeedKey("Demo"));
+            var (_, dtcs) = await uds.ReadDtcsAsync();
+            foreach (var dtc in dtcs) Print(dtc);
+            try
+            {
+                await uds.ReadDataAsync(0x1234);
+            }
+            catch (UdsNegativeResponseException ex)
+            {
+                Print("As expected: " + ex.Message);
+            }
+
+            // Any request as bytes:
+            Print(Hex(await uds.RequestAsync(Bytes("22 F1 89"))));
+
+            """,
+        ["Flash the demo ECU"] = """
+            // Flashes 8 KB into the demo ECU at 0x20000, reads it back to compare, and resets the ECU.
+            // For a real file: var image = LoadFirmware(@"C:\firmware\app.hex");
+            var data = new byte[8192];
+            for (int i = 0; i < data.Length; i++) data[i] = (byte)(i * 7);
+            var image = FirmwareImage.FromBytes(0x20000, data);
+
+            var flasher = new UdsFlasher(OpenUds(0x7E0, 0x7E8));
+            string lastStep = "";
+            var progress = new Progress<FlashProgress>(p =>
+            {
+                if (p.Step == lastStep) return;
+                lastStep = p.Step;
+                Print($"{p.Fraction:P0}  {p.Step}");
+            });
+            await flasher.FlashAsync(image, new FlashOptions { SeedKey = SeedKey("Demo"), VerifyByUpload = true }, progress);
+            Print($"Flashed {image}, CRC-32 {FirmwareImage.Crc32(data):X8}");
 
             """,
     };

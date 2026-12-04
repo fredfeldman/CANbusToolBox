@@ -354,6 +354,139 @@ public sealed class UdsClient(IsoTpChannel transport)
         return r.Length > 4 ? r[4..] : [];
     }
 
+    /// <summary>
+    /// Bytes per TransferData we send at most, whatever the ECU allows: keeps each request within
+    /// a Classic ISO-TP message (4095 bytes) unless raised.
+    /// </summary>
+    public int MaxTransferBlock { get; set; } = 4093;
+
+    /// <summary>TransferData requests sent again after a timeout before giving up.</summary>
+    public int TransferRetries { get; set; } = 2;
+
+    /// <summary>
+    /// RequestDownload (0x34). <paramref name="addressAndLengthFormat"/> is the ALFID: high nibble the bytes of the
+    /// size, low nibble the bytes of the address (0x44 = 4 and 4). Returns maxNumberOfBlockLength, the most bytes
+    /// one TransferData request may hold, its service ID and counter included.
+    /// </summary>
+    public Task<int> RequestDownloadAsync(uint address, uint size, byte dataFormat = 0, byte addressAndLengthFormat = 0x44, CancellationToken cancellationToken = default) =>
+        RequestTransferAsync(0x34, address, size, dataFormat, addressAndLengthFormat, cancellationToken);
+
+    /// <summary>RequestUpload (0x35); the same as <see cref="RequestDownloadAsync"/>, the other way.</summary>
+    public Task<int> RequestUploadAsync(uint address, uint size, byte dataFormat = 0, byte addressAndLengthFormat = 0x44, CancellationToken cancellationToken = default) =>
+        RequestTransferAsync(0x35, address, size, dataFormat, addressAndLengthFormat, cancellationToken);
+
+    /// <summary>TransferData (0x36) with block sequence counter <paramref name="counter"/>; returns what follows the echoed counter.</summary>
+    public async Task<byte[]> TransferDataAsync(byte counter, ReadOnlyMemory<byte> data, CancellationToken cancellationToken = default)
+    {
+        byte[] request = new byte[data.Length + 2];
+        request[0] = 0x36;
+        request[1] = counter;
+        data.Span.CopyTo(request.AsSpan(2));
+        byte[] r = await RequestAsync(request, cancellationToken: cancellationToken).ConfigureAwait(false);
+        if (r.Length < 2 || r[1] != counter) throw new InvalidDataException($"TransferData answered with block {(r.Length >= 2 ? r[1] : 0):X2}, not {counter:X2}.");
+        return r[2..];
+    }
+
+    /// <summary>RequestTransferExit (0x37); returns the ECU's transferResponseParameterRecord.</summary>
+    public async Task<byte[]> RequestTransferExitAsync(byte[]? parameters = null, CancellationToken cancellationToken = default)
+    {
+        byte[] r = await RequestAsync([0x37, .. parameters ?? []], cancellationToken: cancellationToken).ConfigureAwait(false);
+        return r[1..];
+    }
+
+    /// <summary>ReadMemoryByAddress (0x23).</summary>
+    public async Task<byte[]> ReadMemoryAsync(uint address, uint size, byte addressAndLengthFormat = 0x44, CancellationToken cancellationToken = default)
+    {
+        byte[] r = await RequestAsync([0x23, addressAndLengthFormat, .. AddressAndSize(address, size, addressAndLengthFormat)], cancellationToken: cancellationToken).ConfigureAwait(false);
+        return r[1..];
+    }
+
+    /// <summary>
+    /// Writes <paramref name="data"/> at <paramref name="address"/>: RequestDownload, as many TransferData
+    /// requests as needed (the counter runs 1, 2 … FF, 00, 01 …), then RequestTransferExit.
+    /// <paramref name="progress"/> gets the bytes sent so far.
+    /// </summary>
+    public async Task DownloadAsync(uint address, ReadOnlyMemory<byte> data, IProgress<long>? progress = null, byte dataFormat = 0, byte addressAndLengthFormat = 0x44, CancellationToken cancellationToken = default)
+    {
+        int maxBlock = await RequestDownloadAsync(address, (uint)data.Length, dataFormat, addressAndLengthFormat, cancellationToken).ConfigureAwait(false);
+        int chunk = BlockPayload(maxBlock);
+        byte counter = 1;
+        for (int sent = 0; sent < data.Length;)
+        {
+            int take = Math.Min(chunk, data.Length - sent);
+            await TransferWithRetryAsync(counter, data.Slice(sent, take), cancellationToken).ConfigureAwait(false);
+            sent += take;
+            counter++;
+            progress?.Report(sent);
+        }
+
+        await RequestTransferExitAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Reads <paramref name="size"/> bytes from <paramref name="address"/>: RequestUpload, TransferData until done, RequestTransferExit.</summary>
+    public async Task<byte[]> UploadAsync(uint address, uint size, IProgress<long>? progress = null, byte dataFormat = 0, byte addressAndLengthFormat = 0x44, CancellationToken cancellationToken = default)
+    {
+        await RequestUploadAsync(address, size, dataFormat, addressAndLengthFormat, cancellationToken).ConfigureAwait(false);
+        byte[] result = new byte[size];
+        int received = 0;
+        byte counter = 1;
+        while (received < size)
+        {
+            byte[] block = await TransferWithRetryAsync(counter, ReadOnlyMemory<byte>.Empty, cancellationToken).ConfigureAwait(false);
+            if (block.Length == 0) throw new InvalidDataException($"The ECU sent an empty block after {received:N0} of {size:N0} bytes.");
+            if (block.Length > size - received) throw new InvalidDataException($"The ECU sent {block.Length} bytes where {size - received} were left.");
+            block.CopyTo(result, received);
+            received += block.Length;
+            counter++;
+            progress?.Report(received);
+        }
+
+        await RequestTransferExitAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <summary>The address and size bytes an ALFID asks for, big-endian.</summary>
+    public static byte[] AddressAndSize(uint address, uint size, byte addressAndLengthFormat)
+    {
+        int addressBytes = addressAndLengthFormat & 0x0F;
+        int sizeBytes = addressAndLengthFormat >> 4;
+        if (addressBytes is < 1 or > 4 || sizeBytes is < 1 or > 4) throw new ArgumentException($"ALFID 0x{addressAndLengthFormat:X2}: each nibble must be 1 to 4 bytes.", nameof(addressAndLengthFormat));
+        if (addressBytes < 4 && address >> (addressBytes * 8) != 0) throw new ArgumentException($"Address 0x{address:X} does not fit in {addressBytes} bytes.", nameof(address));
+        if (sizeBytes < 4 && size >> (sizeBytes * 8) != 0) throw new ArgumentException($"Size {size} does not fit in {sizeBytes} bytes.", nameof(size));
+        byte[] bytes = new byte[addressBytes + sizeBytes];
+        for (int i = 0; i < addressBytes; i++) bytes[i] = (byte)(address >> ((addressBytes - 1 - i) * 8));
+        for (int i = 0; i < sizeBytes; i++) bytes[addressBytes + i] = (byte)(size >> ((sizeBytes - 1 - i) * 8));
+        return bytes;
+    }
+
+    private async Task<int> RequestTransferAsync(byte service, uint address, uint size, byte dataFormat, byte addressAndLengthFormat, CancellationToken ct)
+    {
+        byte[] r = await RequestAsync([service, dataFormat, addressAndLengthFormat, .. AddressAndSize(address, size, addressAndLengthFormat)], cancellationToken: ct).ConfigureAwait(false);
+        int lengthBytes = r.Length >= 2 ? r[1] >> 4 : 0;
+        if (lengthBytes is < 1 or > 4 || r.Length < 2 + lengthBytes) throw new InvalidDataException($"{Uds.ServiceName(service)}: the response has no valid maxNumberOfBlockLength.");
+        long max = 0;
+        for (int i = 0; i < lengthBytes; i++) max = (max << 8) | r[2 + i];
+        if (max < 3) throw new InvalidDataException($"{Uds.ServiceName(service)}: maxNumberOfBlockLength {max} leaves no room for data.");
+        return (int)Math.Min(max, int.MaxValue);
+    }
+
+    private int BlockPayload(int maxBlock) => Math.Max(1, Math.Min(maxBlock - 2, MaxTransferBlock));
+
+    /// <summary>A TransferData that timed out is sent again with the same counter; an ECU that already took it answers again.</summary>
+    private async Task<byte[]> TransferWithRetryAsync(byte counter, ReadOnlyMemory<byte> data, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await TransferDataAsync(counter, data, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is TimeoutException or IsoTpException && attempt < TransferRetries)
+            {
+            }
+        }
+    }
+
     /// <summary>Hex bytes as "22 F1 90".</summary>
     public static string Hex(ReadOnlySpan<byte> bytes) => Convert.ToHexString(bytes) switch
     {

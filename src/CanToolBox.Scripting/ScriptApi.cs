@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Reflection;
 using CanToolBox.Core;
 using CanToolBox.Dbc;
+using CanToolBox.Diagnostics;
 
 namespace CanToolBox.Scripting;
 
@@ -112,6 +113,73 @@ public class ScriptApi
             done.TrySetCanceled(Stopping);
         });
         return done.Task;
+    }
+
+    /// <summary>
+    /// An ISO-TP connection (normal addressing): <c>var tp = OpenIsoTp(0x7E0, 0x7E8);</c> then
+    /// <c>await tp.SendAsync(bytes)</c> and <c>await tp.ReceiveAsync(TimeSpan.FromSeconds(1))</c>.
+    /// It lasts until the script ends.
+    /// </summary>
+    public IsoTpChannel OpenIsoTp(uint txId, uint rxId, bool extended = false, bool fd = false) =>
+        OpenIsoTp(new IsoTpOptions { TxId = txId, RxId = rxId, Extended = extended, Fd = fd, FrameLength = fd ? 64 : 8 });
+
+    /// <summary>An ISO-TP connection with every setting: block size, STmin, padding, timeouts ….</summary>
+    public IsoTpChannel OpenIsoTp(IsoTpOptions options)
+    {
+        var channel = new IsoTpChannel(options, _runner.SendForClientAsync);
+        channel.Problem += (_, problem) => _runner.Write(ScriptOutputKind.Error, "ISO-TP: " + problem);
+        return _runner.Attach(channel);
+    }
+
+    /// <summary>
+    /// A UDS client: <c>var uds = OpenUds();</c> (7E0 → 7E8) then <c>await uds.ReadDataAsync(0xF190)</c>,
+    /// <c>await uds.StartSessionAsync(3)</c>, <c>await uds.UnlockAsync(1, SeedKey("Demo"))</c> and so on.
+    /// With <paramref name="log"/>, every request and response is printed.
+    /// </summary>
+    public UdsClient OpenUds(uint txId = 0x7E0, uint rxId = 0x7E8, bool extended = false, bool fd = false, bool log = false) =>
+        OpenUds(new IsoTpOptions { TxId = txId, RxId = rxId, Extended = extended, Fd = fd, FrameLength = fd ? 64 : 8 }, log);
+
+    public UdsClient OpenUds(IsoTpOptions options, bool log = false)
+    {
+        var uds = new UdsClient(OpenIsoTp(options));
+        if (log) uds.Exchanged += (_, e) => _runner.Write(ScriptOutputKind.Info, DescribeExchange(e));
+        return uds;
+    }
+
+    /// <summary>An OBD-II client asking 7DF and listening on 7E8–7EF: <c>await OpenObd().ReadVinAsync()</c>.</summary>
+    public ObdClient OpenObd() => _runner.Attach(new ObdClient(_runner.SendForClientAsync));
+
+    /// <summary>
+    /// A seed→key algorithm by name, or by part of its name: the built-in ones and those from DLLs
+    /// in Documents\CANbusToolBox\SeedKey.
+    /// </summary>
+    public ISeedKeyAlgorithm SeedKey(string name)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        IReadOnlyList<ISeedKeyAlgorithm> all = Algorithms.Value;
+        return all.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase))
+            ?? all.FirstOrDefault(a => a.Name.Contains(name, StringComparison.OrdinalIgnoreCase))
+            ?? throw new KeyNotFoundException($"No seed→key algorithm is called '{name}'. There are: {string.Join("; ", all.Select(a => a.Name))}.");
+    }
+
+    /// <summary>A firmware file (Intel HEX, S-record, or a binary placed at <paramref name="binaryAddress"/>) for <see cref="UdsFlasher"/>.</summary>
+    public FirmwareImage LoadFirmware(string path, uint binaryAddress = 0) => FirmwareImage.Load(path, binaryAddress);
+
+    /// <summary>Hex bytes as "22 F1 90".</summary>
+    public string Hex(byte[] bytes) => UdsClient.Hex(bytes);
+
+    /// <summary>Parses "22 F1 90" or "22F190" into bytes.</summary>
+    public byte[] Bytes(string hex) => UdsClient.ParseHex(hex);
+
+    private static readonly Lazy<IReadOnlyList<ISeedKeyAlgorithm>> Algorithms = new(() => SeedKeyAlgorithms.Load(SeedKeyAlgorithms.DefaultFolder));
+
+    private static string DescribeExchange(UdsExchange e)
+    {
+        string request = $"→ {UdsClient.Hex(e.Request.AsSpan(0, Math.Min(e.Request.Length, 16)))}{(e.Request.Length > 16 ? $" … ({e.Request.Length} bytes)" : string.Empty)}";
+        if (e.Error is not null) return $"{request}   ! {e.Error}";
+        if (e.Response is null) return request;
+        string response = UdsClient.Hex(e.Response.AsSpan(0, Math.Min(e.Response.Length, 16))) + (e.Response.Length > 16 ? $" … ({e.Response.Length} bytes)" : string.Empty);
+        return $"{request}   ← {response}  ({e.Duration.TotalMilliseconds:0} ms)";
     }
 
     /// <summary>Ends the script after the current handler.</summary>

@@ -38,6 +38,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     private readonly Func<IBusChannel?> _channel;
     private readonly FrameDispatcher _dispatcher;
     private readonly Action<string> _report;
+    private readonly IFileDialogs _dialogs;
     private readonly ConcurrentQueue<DiagLogLine> _pendingLog = new();
     private readonly ConcurrentQueue<Action> _pendingUi = new();
     private IBusChannel? _attached;
@@ -45,11 +46,12 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     private CancellationTokenSource? _operation;
     private DateTime _lastTesterPresent;
 
-    public DiagnosticsViewModel(Func<IBusChannel?> channel, FrameDispatcher dispatcher, Action<string> report)
+    public DiagnosticsViewModel(Func<IBusChannel?> channel, FrameDispatcher dispatcher, Action<string> report, IFileDialogs dialogs)
     {
         _channel = channel;
         _dispatcher = dispatcher;
         _report = report;
+        _dialogs = dialogs;
         var problems = new List<string>();
         Algorithms = SeedKeyAlgorithms.Load(SeedKeyAlgorithms.DefaultFolder, problems);
         SelectedAlgorithm = Algorithms[0];
@@ -123,6 +125,50 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     [ObservableProperty]
     public partial string RawRequestText { get; set; } = "22 F1 90";
 
+    // Flashing.
+    [ObservableProperty]
+    public partial string FirmwarePath { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string BinaryAddressText { get; set; } = "20000";
+
+    [ObservableProperty]
+    public partial string FirmwareInfo { get; set; } = "Pick an Intel HEX, S-record or binary file.";
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(FlashCommand))]
+    public partial FirmwareImage? Firmware { get; set; }
+
+    [ObservableProperty]
+    public partial bool FlashSession { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool FlashUnlock { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool FlashVerify { get; set; } = true;
+
+    [ObservableProperty]
+    public partial bool FlashReset { get; set; } = true;
+
+    [ObservableProperty]
+    public partial string EraseRoutineText { get; set; } = "FF00";
+
+    [ObservableProperty]
+    public partial string CheckRoutineText { get; set; } = "FF01";
+
+    [ObservableProperty]
+    public partial double FlashPercent { get; set; }
+
+    [ObservableProperty]
+    public partial string FlashStep { get; set; } = string.Empty;
+
+    [ObservableProperty]
+    public partial string UploadAddressText { get; set; } = "10000";
+
+    [ObservableProperty]
+    public partial string UploadSizeText { get; set; } = "1000";
+
     // OBD-II.
     [ObservableProperty]
     public partial string SelectedObdDtcKind { get; set; } = "03 Stored";
@@ -177,6 +223,10 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
 
     private bool CanRun() => IsConnected && !IsBusy;
 
+    private bool CanFlash() => CanRun() && Firmware is not null;
+
+    private bool CanStop() => IsBusy;
+
     partial void OnIsConnectedChanged(bool value) => NotifyAll();
 
     partial void OnIsBusyChanged(bool value) => NotifyAll();
@@ -190,7 +240,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             StartSessionCommand, ResetCommand, UnlockCommand, ReadDidCommand, WriteDidCommand, ReadUdsDtcsCommand, ClearUdsDtcsCommand,
             StartRoutineCommand, RoutineResultsCommand, SendRawCommand, ReadVinCommand, SupportedPidsCommand, ReadPidCommand,
             ReadAllPidsCommand, ReadObdDtcsCommand, ClearObdDtcsCommand, FreezeFrameCommand, ClaimAddressCommand,
-            RequestAddressClaimsCommand, RequestDm1Command, RequestDm2Command, ClearDm2Command,
+            RequestAddressClaimsCommand, RequestDm1Command, RequestDm2Command, ClearDm2Command, FlashCommand, UploadCommand, StopCommand,
         })
         {
             c.NotifyCanExecuteChanged();
@@ -305,6 +355,149 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         byte[] response = await uds.RequestAsync(request, cancellationToken: ct);
         Result(Uds.ServiceName(request[0]), UdsClient.Hex(response));
     });
+
+    // ---- Flashing -----------------------------------------------------------------------------
+
+    partial void OnFirmwarePathChanged(string value) => LoadFirmware();
+
+    partial void OnBinaryAddressTextChanged(string value)
+    {
+        if (Path.GetExtension(FirmwarePath).Equals(".bin", StringComparison.OrdinalIgnoreCase)) LoadFirmware();
+    }
+
+    private void LoadFirmware()
+    {
+        Firmware = null;
+        if (string.IsNullOrWhiteSpace(FirmwarePath))
+        {
+            FirmwareInfo = "Pick an Intel HEX, S-record or binary file.";
+            return;
+        }
+
+        try
+        {
+            FirmwareImage image = FirmwareImage.Load(FirmwarePath.Trim().Trim('"'), ParseAddress(BinaryAddressText, "address"));
+            Firmware = image;
+            FirmwareInfo = image.ToString();
+        }
+        catch (Exception ex) when (ex is IOException or FormatException or UnauthorizedAccessException or ArgumentException)
+        {
+            FirmwareInfo = ex.Message;
+        }
+    }
+
+    [RelayCommand]
+    private void BrowseFirmware()
+    {
+        if (_dialogs.PickFirmwareToOpen() is { } path) FirmwarePath = path;
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStop))]
+    private void Stop() => _operation?.Cancel();
+
+    [RelayCommand(CanExecute = nameof(CanFlash))]
+    private Task Flash() => RunUds("Flash", async (uds, ct) =>
+    {
+        FirmwareImage image = Firmware ?? throw new InvalidOperationException("Pick a firmware file first.");
+        var options = new FlashOptions
+        {
+            ExtendedSessionFirst = FlashSession,
+            Session = FlashSession ? (byte)2 : null,
+            SecurityLevel = FlashUnlock ? ParseByte(SecurityLevelText, "security level", hex: false) : null,
+            SeedKey = SelectedAlgorithm,
+            EraseRoutine = OptionalRoutine(EraseRoutineText),
+            CheckRoutine = OptionalRoutine(CheckRoutineText),
+            VerifyByUpload = FlashVerify,
+            ResetAfter = FlashReset,
+        };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        string lastStep = string.Empty;
+        var progress = new InlineProgress<FlashProgress>(p =>
+        {
+            if (p.Step != lastStep)
+            {
+                lastStep = p.Step;
+                Log("·", p.Step, false);
+            }
+
+            _pendingUi.Enqueue(() =>
+            {
+                FlashPercent = p.Fraction * 100;
+                FlashStep = $"{p.Step}  ({p.Done:N0} of {p.Total:N0} bytes)";
+            });
+        });
+        _pendingUi.Enqueue(() =>
+        {
+            FlashPercent = 0;
+            FlashStep = "Starting";
+        });
+        try
+        {
+            await new UdsFlasher(uds).FlashAsync(image, options, progress, ct);
+        }
+        catch (Exception ex)
+        {
+            _pendingUi.Enqueue(() => FlashStep = $"Stopped at: {lastStep}");
+            if (ex is OperationCanceledException) throw new OperationCanceledException("Flashing was stopped; the ECU may hold a part of the image.");
+            throw;
+        }
+
+        double seconds = clock.Elapsed.TotalSeconds;
+        Result("Flashed", image.ToString());
+        foreach (FirmwareSegment s in image.Segments) Result($"{s.Address:X8}", $"{s.Data.Length:N0} bytes, CRC-32 {FirmwareImage.Crc32(s.Data):X8}");
+        Result("Time", $"{seconds:0.0} s, {image.TotalBytes / Math.Max(seconds, 0.001) / 1024:0.0} KB/s");
+        _pendingUi.Enqueue(() => FlashStep = $"Done in {seconds:0.0} s");
+    });
+
+    [RelayCommand(CanExecute = nameof(CanRun))]
+    private Task Upload()
+    {
+        uint address;
+        uint size;
+        try
+        {
+            address = ParseAddress(UploadAddressText, "address");
+            size = ParseAddress(UploadSizeText, "size");
+            if (size == 0) throw new FormatException("The size must be more than 0.");
+        }
+        catch (FormatException ex)
+        {
+            _report(ex.Message);
+            return Task.CompletedTask;
+        }
+
+        if (_dialogs.PickBinaryToSave($"ecu-{address:X8}-{size:X}.bin") is not { } path) return Task.CompletedTask;
+        return RunUds("Upload", async (uds, ct) =>
+        {
+            var progress = new InlineProgress<long>(done => _pendingUi.Enqueue(() =>
+            {
+                FlashPercent = 100.0 * done / size;
+                FlashStep = $"Read {done:N0} of {size:N0} bytes";
+            }));
+            byte[] data = await uds.UploadAsync(address, size, progress, cancellationToken: ct);
+            await File.WriteAllBytesAsync(path, data, ct);
+            Result("Saved", $"{size:N0} bytes from {address:X8} to {path}");
+            Result("CRC-32", $"{FirmwareImage.Crc32(data):X8}");
+            Result("First bytes", UdsClient.Hex(data.AsSpan(0, Math.Min(32, data.Length))));
+        });
+    }
+
+    private static ushort? OptionalRoutine(string text) => string.IsNullOrWhiteSpace(text) ? null : ParseDids(text).Single();
+
+    /// <summary>A hex address or size, such as 20000 or 0x20000.</summary>
+    private static uint ParseAddress(string text, string what)
+    {
+        string t = text.Trim();
+        if (t.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) t = t[2..];
+        if (!uint.TryParse(t, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out uint value)) throw new FormatException($"The {what} '{text}' is not a hex number.");
+        return value;
+    }
+
+    /// <summary>Reports at once on the calling thread, unlike <see cref="Progress{T}"/>.</summary>
+    private sealed class InlineProgress<T>(Action<T> report) : IProgress<T>
+    {
+        public void Report(T value) => report(value);
+    }
 
     // ---- OBD-II -------------------------------------------------------------------------------
 
@@ -486,7 +679,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             await Task.Run(() => body(channel, _operation.Token));
             _report($"{title}: done");
         }
-        catch (Exception ex) when (ex is UdsNegativeResponseException or TimeoutException or IsoTpException or FormatException or ArgumentException or InvalidOperationException or InvalidDataException or IOException or OperationCanceledException)
+        catch (Exception ex) when (ex is UdsNegativeResponseException or TimeoutException or IsoTpException or FormatException or ArgumentException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
         {
             Result(title, ex.Message);
             Log("!", ex.Message, true);
@@ -565,11 +758,15 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
 
     private void LogExchange(byte[] request, byte[]? response, string? error, TimeSpan duration)
     {
-        Log("→", $"{UdsClient.Hex(request)}   {Uds.ServiceName(request[0])}", false);
-        if (response is [Uds.NegativeResponse, _, byte code, ..]) Log("←", $"{UdsClient.Hex(response)}   negative: {Uds.NegativeResponseName(code)}  ({duration.TotalMilliseconds:0} ms)", true);
-        else if (response is not null) Log("←", $"{UdsClient.Hex(response)}   ({duration.TotalMilliseconds:0} ms)", false);
+        Log("→", $"{Short(request)}   {Uds.ServiceName(request[0])}", false);
+        if (response is [Uds.NegativeResponse, _, byte code, ..]) Log("←", $"{Short(response)}   negative: {Uds.NegativeResponseName(code)}  ({duration.TotalMilliseconds:0} ms)", true);
+        else if (response is not null) Log("←", $"{Short(response)}   ({duration.TotalMilliseconds:0} ms)", false);
         else if (error is not null) Log("!", error, true);
     }
+
+    /// <summary>Hex of the first 32 bytes, and the length when there are more.</summary>
+    private static string Short(byte[] bytes) =>
+        bytes.Length <= 32 ? UdsClient.Hex(bytes) : $"{UdsClient.Hex(bytes.AsSpan(0, 32))} … ({bytes.Length:N0} bytes)";
 
     private void Result(string item, string value) => _pendingUi.Enqueue(() => Results.Add(new DiagResult(item, value)));
 

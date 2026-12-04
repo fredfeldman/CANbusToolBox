@@ -108,6 +108,28 @@ public partial class MainWindow : Window, IFileDialogs
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
+    public string? PickFirmwareToOpen()
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Pick the firmware to flash",
+            Filter = CanToolBox.Diagnostics.FirmwareImage.DialogFilter,
+            CheckFileExists = true,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    public string? PickBinaryToSave(string suggestedName)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Save the memory read from the ECU",
+            Filter = "Binary (*.bin)|*.bin|All files (*.*)|*.*",
+            FileName = suggestedName,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
     public string? PickEdsToOpen()
     {
         string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");

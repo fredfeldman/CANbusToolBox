@@ -14,4 +14,10 @@ public interface IFileDialogs
 
     /// <summary>Asks for an EDS or DCF file; null when cancelled.</summary>
     string? PickEdsToOpen();
+
+    /// <summary>Asks for a firmware file to flash (Intel HEX, S-record or binary); null when cancelled.</summary>
+    string? PickFirmwareToOpen();
+
+    /// <summary>Asks where to save binary data read from an ECU; null when cancelled.</summary>
+    string? PickBinaryToSave(string suggestedName);
 }

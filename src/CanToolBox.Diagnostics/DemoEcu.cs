@@ -8,7 +8,10 @@ namespace CanToolBox.Diagnostics;
 /// A pretend engine ECU for trying the diagnostic tools without a car. On its own bus node it answers
 /// UDS on 7E0→7E8 (sessions, security access with <see cref="SeedKeyAlgorithms.DemoSeedKey"/>, DIDs,
 /// DTCs, a routine), OBD-II on 7DF/7E0 (plus a transmission ECU on 7E9), and J1939 at address 0
-/// (address claim, DM1 every second by BAM, DM2/DM3 and the VIN on request).
+/// (address claim, DM1 every second by BAM, DM2/DM3 and the VIN on request). In the programming session,
+/// unlocked, it can be flashed: <see cref="FlashStart"/>–<see cref="FlashEnd"/> in 4 KB sectors, erased by
+/// routine FF00, written by RequestDownload/TransferData, read by RequestUpload or ReadMemoryByAddress,
+/// and checked by routine FF01.
 /// </summary>
 public sealed class DemoEcu : IAsyncDisposable
 {
@@ -17,6 +20,14 @@ public sealed class DemoEcu : IAsyncDisposable
     public const uint ResponseId = 0x7E8;
     public const byte J1939Address = 0x00;
     public static readonly J1939Name J1939EngineName = J1939Name.Build(identity: 12345, manufacturer: 0x7FF, function: 0, industryGroup: 0, arbitraryAddressCapable: false);
+
+    /// <summary>The demo's flash memory: 192 KB from 0x00010000.</summary>
+    public const uint FlashStart = 0x0001_0000;
+    public const uint FlashEnd = 0x0004_0000;
+    public const int SectorSize = 0x1000;
+
+    /// <summary>maxNumberOfBlockLength the demo announces: 1024 data bytes per TransferData.</summary>
+    public const int MaxBlockLength = 1026;
 
     private static readonly TimeSpan SessionTimeout = TimeSpan.FromSeconds(5);
 
@@ -38,6 +49,12 @@ public sealed class DemoEcu : IAsyncDisposable
     private int _failedKeys;
     private TimeSpan _lastRequest;
     private bool _routineDone;
+
+    // Flash memory and the transfer in progress.
+    private readonly byte[] _flash = CreateFlash();
+    private readonly bool[] _erased = new bool[(FlashEnd - FlashStart) / SectorSize];
+    private Transfer? _transfer;
+    private bool _programmed;
 
     public DemoEcu(IBusChannel channel)
     {
@@ -155,11 +172,12 @@ public sealed class DemoEcu : IAsyncDisposable
         {
             _session = 1;
             _unlocked = false;
+            _transfer = null;
         }
 
         _lastRequest = now;
         byte[] Negative(byte code) => [Uds.NegativeResponse, sid, code];
-        bool suppress = r.Length >= 2 && (r[1] & 0x80) != 0 && sid is 0x10 or 0x11 or 0x3E or 0x31;
+        bool suppress = r.Length >= 2 && (r[1] & 0x80) != 0 && sid is 0x10 or 0x11 or 0x3E or 0x31 or 0x85 or 0x28;
         byte sub = r.Length >= 2 ? (byte)(r[1] & 0x7F) : (byte)0;
 
         byte[]? positive;
@@ -169,7 +187,12 @@ public sealed class DemoEcu : IAsyncDisposable
                 if (r.Length != 2) return Negative(0x13);
                 if (sub is not (1 or 2 or 3)) return Negative(0x12);
                 if (sub == 2 && _session != 3) return Negative(0x22);
-                if (sub != _session) _unlocked = false;
+                if (sub != _session)
+                {
+                    _unlocked = false;
+                    _transfer = null;
+                }
+
                 _session = sub;
                 positive = [0x50, sub, 0x00, 0x32, 0x01, 0xF4]; // P2 50 ms, P2* 5000 ms
                 break;
@@ -179,6 +202,7 @@ public sealed class DemoEcu : IAsyncDisposable
                 _session = 1;
                 _unlocked = false;
                 _seed = null;
+                _transfer = null;
                 positive = [0x51, sub];
                 break;
             case 0x3E:
@@ -208,6 +232,13 @@ public sealed class DemoEcu : IAsyncDisposable
             case 0x31:
                 if (r.Length < 4) return Negative(0x13);
                 ushort routine = (ushort)((r[2] << 8) | r[3]);
+                if (routine is 0xFF00 or 0xFF01)
+                {
+                    byte[]? flashAnswer = await FlashRoutineAsync(r, sub, routine, Negative, ct).ConfigureAwait(false);
+                    if (flashAnswer is null || suppress) return null;
+                    return flashAnswer;
+                }
+
                 if (routine != 0x0202) return Negative(0x31);
                 if (_session != 3) return Negative(0x7F);
                 switch (sub)
@@ -228,11 +259,174 @@ public sealed class DemoEcu : IAsyncDisposable
                 }
 
                 break;
+            case 0x34 or 0x35:
+                return RequestTransfer(r, Negative);
+            case 0x36:
+                return TransferData(r, Negative);
+            case 0x37:
+                if (_transfer is null) return Negative(0x24);
+                if (_transfer.Remaining != 0) return Negative(0x24);
+                if (_transfer.Download) _programmed = true;
+                _transfer = null;
+                return [0x77];
+            case 0x23:
+                return ReadMemory(r, Negative);
+            case 0x85:
+                if (r.Length < 2) return Negative(0x13);
+                if (_session == 1) return Negative(0x7F);
+                if (sub is not (1 or 2)) return Negative(0x12);
+                positive = [0xC5, sub];
+                break;
+            case 0x28:
+                if (r.Length < 3) return Negative(0x13);
+                if (_session == 1) return Negative(0x7F);
+                if (sub > 3) return Negative(0x12);
+                positive = [0x68, sub];
+                break;
             default:
                 return Negative(0x11);
         }
 
         return suppress ? null : positive;
+    }
+
+    private static byte[] CreateFlash()
+    {
+        // As shipped: the first sector holds a small "application" so there is something to read back.
+        byte[] flash = new byte[FlashEnd - FlashStart];
+        flash.AsSpan().Fill(0xFF);
+        Encoding.ASCII.GetBytes("CTB demo application 5.0.3").CopyTo(flash, 0);
+        return flash;
+    }
+
+    /// <summary>Reads ALFID, address and size from <paramref name="r"/> at <paramref name="at"/>; null when malformed.</summary>
+    private static (uint Address, uint Size)? ParseRange(byte[] r, int at)
+    {
+        if (r.Length <= at) return null;
+        int addressBytes = r[at] & 0x0F;
+        int sizeBytes = r[at] >> 4;
+        if (addressBytes is < 1 or > 4 || sizeBytes is < 1 or > 4 || r.Length != at + 1 + addressBytes + sizeBytes) return null;
+        uint address = 0;
+        uint size = 0;
+        for (int i = 0; i < addressBytes; i++) address = (address << 8) | r[at + 1 + i];
+        for (int i = 0; i < sizeBytes; i++) size = (size << 8) | r[at + 1 + addressBytes + i];
+        return (address, size);
+    }
+
+    private static bool InFlash(uint address, uint size) => size > 0 && address >= FlashStart && (ulong)address + size <= FlashEnd;
+
+    private bool CanProgram(out byte code)
+    {
+        code = _session != 2 ? (byte)0x7F : !_unlocked ? (byte)0x33 : (byte)0;
+        return code == 0;
+    }
+
+    private async Task<byte[]?> FlashRoutineAsync(byte[] r, byte sub, ushort routine, Func<byte, byte[]> negative, CancellationToken ct)
+    {
+        if (sub != 1) return negative(0x12);
+        if (!CanProgram(out byte code)) return negative(code);
+        if (routine == 0xFF01)
+        {
+            // checkProgrammingDependencies: fine once something was written since the last erase.
+            return [0x71, 0x01, 0xFF, 0x01, _programmed ? (byte)0x00 : (byte)0x01];
+        }
+
+        if (ParseRange(r, 4) is not (uint address, uint size)) return negative(0x13);
+        if (!InFlash(address, size)) return negative(0x31);
+        await _uds.SendAsync(negative(Uds.ResponsePending), ct).ConfigureAwait(false);
+        int first = (int)((address - FlashStart) / SectorSize);
+        int last = (int)((address + size - 1 - FlashStart) / SectorSize);
+        await Task.Delay(20 * (last - first + 1), ct).ConfigureAwait(false); // erasing takes a while
+        for (int s = first; s <= last; s++)
+        {
+            _flash.AsSpan(s * SectorSize, SectorSize).Fill(0xFF);
+            _erased[s] = true;
+        }
+
+        _programmed = false;
+        _lastRequest = _clock.Elapsed;
+        return [0x71, 0x01, 0xFF, 0x00, 0x00];
+    }
+
+    private byte[] RequestTransfer(byte[] r, Func<byte, byte[]> negative)
+    {
+        bool download = r[0] == 0x34;
+        if (r.Length < 3) return negative(0x13);
+        if (!CanProgram(out byte code)) return negative(code);
+        if (_transfer is not null) return negative(0x22);
+        if (ParseRange(r, 2) is not (uint address, uint size)) return negative(0x13);
+        if (r[1] != 0x00) return negative(0x31); // no compression or encryption
+        if (!InFlash(address, size)) return negative(0x31);
+        if (download)
+        {
+            for (uint s = (address - FlashStart) / SectorSize; s <= (address + size - 1 - FlashStart) / SectorSize; s++)
+            {
+                if (!_erased[s]) return negative(0x70); // write only into erased sectors
+            }
+        }
+
+        _transfer = new Transfer(download, address, size);
+        return [(byte)(download ? 0x74 : 0x75), 0x20, MaxBlockLength >> 8, MaxBlockLength & 0xFF];
+    }
+
+    private byte[] TransferData(byte[] r, Func<byte, byte[]> negative)
+    {
+        if (r.Length < 2) return negative(0x13);
+        Transfer? t = _transfer;
+        if (t is null) return negative(0x24);
+        byte counter = r[1];
+        int offset = (int)(t.Address - FlashStart);
+        if (counter == t.LastCounter && t.LastLength >= 0)
+        {
+            // The tester sent the last block again (its answer got lost): answer again, change nothing.
+            return t.Download ? [0x76, counter] : [0x76, counter, .. _flash.AsSpan(offset + t.Done - t.LastLength, t.LastLength)];
+        }
+
+        if (counter != (byte)(t.LastCounter + 1)) return negative(0x73);
+        int length;
+        if (t.Download)
+        {
+            length = r.Length - 2;
+            if (length == 0 || length > MaxBlockLength - 2) return negative(0x13);
+            if (length > t.Remaining) return negative(0x71);
+            r.AsSpan(2).CopyTo(_flash.AsSpan(offset + t.Done));
+        }
+        else
+        {
+            if (r.Length != 2) return negative(0x13);
+            if (t.Remaining == 0) return negative(0x24);
+            length = Math.Min(MaxBlockLength - 2, t.Remaining);
+        }
+
+        t.Done += length;
+        t.LastCounter = counter;
+        t.LastLength = length;
+        return t.Download ? [0x76, counter] : [0x76, counter, .. _flash.AsSpan(offset + t.Done - length, length)];
+    }
+
+    private byte[] ReadMemory(byte[] r, Func<byte, byte[]> negative)
+    {
+        if (ParseRange(r, 1) is not (uint address, uint size)) return negative(0x13);
+        if (_session == 1) return negative(0x7F);
+        if (!InFlash(address, size) || size > 0xFFF - 1) return negative(0x31);
+        return [0x63, .. _flash.AsSpan((int)(address - FlashStart), (int)size)];
+    }
+
+    private sealed class Transfer(bool download, uint address, uint size)
+    {
+        public bool Download { get; } = download;
+
+        public uint Address { get; } = address;
+
+        public int Size { get; } = (int)size;
+
+        public int Done { get; set; }
+
+        public int Remaining => Size - Done;
+
+        public byte LastCounter { get; set; }
+
+        public int LastLength { get; set; } = -1;
     }
 
     private byte[] SecurityAccess(byte[] r, Func<byte, byte[]> negative)

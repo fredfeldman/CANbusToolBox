@@ -119,7 +119,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _dbc.Changed += (_, _) => OnDbcChanged();
         Transmit = new TransmitViewModel(() => _channel, text => StatusText = text, _dbc);
         Scripts = new ScriptsViewModel(() => _channel, _dbc, _dispatcher, text => StatusText = text);
-        Diagnostics = new DiagnosticsViewModel(() => _channel, _dispatcher, text => StatusText = text);
+        Diagnostics = new DiagnosticsViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
         _canOpen = new CanOpenViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
     }
 

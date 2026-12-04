@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using System.Threading.Channels;
 using CanToolBox.Core;
 using CanToolBox.Dbc;
+using CanToolBox.Diagnostics;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Scripting;
@@ -66,6 +67,8 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         Channel.CreateBounded<(CanFrame, TaskCompletionSource?)>(new BoundedChannelOptions(MaxQueuedSends) { SingleReader = true });
     private readonly bool _interactive;
     private volatile Handler[] _handlers = [];
+    private volatile IFrameSink[] _sinks = [];
+    private readonly List<IDisposable> _owned = [];
     private volatile ScriptRunState _state;
     private RoslynScriptState? _replState;
     private bool _bodyDone;
@@ -244,6 +247,7 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
     {
         ArgumentNullException.ThrowIfNull(frame);
         if (!IsRunning) return;
+        foreach (IFrameSink sink in _sinks) sink.OnFrame(frame); // ISO-TP and OBD clients: they keep their own threads
         if (Host.Dbc.Find(frame) is { } message) _latest[message] = frame;
         if (_handlers.Length == 0 || frame.Direction != FrameDirection.Rx) return;
         if (Interlocked.Increment(ref _queuedFrames) > MaxQueuedFrames)
@@ -280,6 +284,22 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         }
     }
 
+    /// <summary>A protocol client the script opened: it gets every frame and is disposed when the script ends.</summary>
+    internal T Attach<T>(T client)
+        where T : IFrameSink, IDisposable
+    {
+        lock (_owned) _owned.Add(client);
+        _sinks = [.. _sinks, client];
+        return client;
+    }
+
+    /// <summary>Sends for protocol clients: through the script's send queue, finishing once the adapter took the frame.</summary>
+    internal ValueTask SendForClientAsync(CanFrame frame, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return new ValueTask(SendNowAsync(frame));
+    }
+
     internal Task SendNowAsync(CanFrame frame)
     {
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -306,9 +326,9 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
 
     private static ScriptOptions Options(string name) =>
         ScriptOptions.Default
-            .AddReferences(typeof(Enumerable).Assembly, typeof(List<>).Assembly, typeof(CanFrame).Assembly, typeof(DbcMessage).Assembly, typeof(ScriptApi).Assembly)
+            .AddReferences(typeof(Enumerable).Assembly, typeof(List<>).Assembly, typeof(CanFrame).Assembly, typeof(DbcMessage).Assembly, typeof(UdsClient).Assembly, typeof(ScriptApi).Assembly)
             .AddImports("System", "System.Linq", "System.Collections.Generic", "System.Threading", "System.Threading.Tasks", "System.Text",
-                "System.Buffers.Binary", "CanToolBox.Core", "CanToolBox.Dbc", "CanToolBox.Scripting")
+                "System.Buffers.Binary", "CanToolBox.Core", "CanToolBox.Dbc", "CanToolBox.Diagnostics", "CanToolBox.Scripting")
             .WithLanguageVersion(LanguageVersion.Latest)
             .WithFilePath(name)
             .WithFileEncoding(Encoding.UTF8)
@@ -405,6 +425,19 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         }
     }
 
+    private void DisposeClients()
+    {
+        _sinks = [];
+        IDisposable[] owned;
+        lock (_owned)
+        {
+            owned = [.. _owned];
+            _owned.Clear();
+        }
+
+        foreach (IDisposable d in owned) d.Dispose();
+    }
+
     private void OnLoopError(Exception ex)
     {
         if (_interactive)
@@ -432,6 +465,7 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         if (!flushSends) _cts.Cancel();
         _sends.Writer.TryComplete();
         Loop.RequestStop();
+        DisposeClients();
         if (message is not null) Write(state == ScriptRunState.Failed ? ScriptOutputKind.Error : ScriptOutputKind.Info, message);
         if (!Loop.IsOnLoopThread)
         {
