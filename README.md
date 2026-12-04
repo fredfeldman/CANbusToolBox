@@ -215,6 +215,8 @@ CAN XL in the can-utils form `45123#81:07:12345678#112233` (VCID 45, priority ID
 
 ## License
 
+Copyright © 2026 Fredric Feldman
+
 CANbus Tool Box is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for the full text.
 
 The NuGet packages it uses (AvalonEdit, CommunityToolkit.Mvvm, Roslyn scripting, System.IO.Ports, System.Management) are under the MIT license. Hardware vendor drivers (PEAK, Kvaser, Vector) are not part of this project; they are installed separately and loaded at run time.

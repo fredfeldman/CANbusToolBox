@@ -8,6 +8,8 @@
     <Company>CANbus Tool Box</Company>
     <Product>CANbus Tool Box</Product>
     <Version>0.1.0</Version>
+    <Copyright>Copyright © 2026 Fredric Feldman</Copyright>
+    <Authors>Fredric Feldman</Authors>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>
   </PropertyGroup>
 </Project>
