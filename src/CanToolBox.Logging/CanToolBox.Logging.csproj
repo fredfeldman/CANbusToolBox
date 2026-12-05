@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\CanToolBox.Core\CanToolBox.Core.csproj" />
+    <ProjectReference Include="..\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
   </ItemGroup>
 
   <ItemGroup>

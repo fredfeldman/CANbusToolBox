@@ -25,6 +25,12 @@ To try it without hardware, pick **Virtual: demo traffic** and press Connect. **
 - **Replay to bus…** sends a log onto the connected bus with its original spacing, at the speed in the Speed box, once or looping. Frames the bus cannot carry (error frames, or FD/XL when not enabled) are left out.
 - The **Log file playback…** device plays a log as if it were a live bus, so filters, Per ID, bus load and recording all work on it.
 
+### Several channels
+
+Once a device is connected, **Connect** becomes **Add channel**: pick another device and press it to open that one too. Each channel gets the lowest free number from 1, shown in the **Ch** column of the trace and the Signals tab, and usable in the filter (`ch2`). Everything received on every channel is shown, recorded and decoded; the status bar shows bus state, load and error counters per channel.
+
+The **Channel** picker chooses the active channel: the one the Send box, Replay to bus, the transmit list, scripts, Diagnostics and CANopen use. **Disconnect** closes the active channel and **Disconnect all** closes every one. A log playback is always the only channel. All channels share the loaded DBC and LDF files.
+
 | Format | Extension | Read | Write | Notes |
 |---|---|---|---|---|
 | Vector BLF | `.blf` | ✓ | ✓ | CAN, CAN FD and error frames; compressed |
@@ -59,6 +65,7 @@ Terms of the same kind are alternatives; different kinds must all match. `fd cla
 - **Trace** and **Per ID** show the message name and the decoded signals.
 - **Signals** lists every signal seen, with its value, raw value, value-table text and when it last changed. Tick **Plot** to draw it.
 - **Plot** draws the ticked signals one lane each, over the last 5 s to 5 min or everything kept (50,000 values per signal). Hover for the values at a moment; Pause freezes the view.
+- **Export signals…** (in the Signals tab) writes the decoded signals of every frame in the trace to a file; **Export from a log file…** does the same for a log without opening it. Pick **All signals** or **Plotted signals**. Formats: CSV with a column per signal and a row per frame (empty where a frame does not carry the signal, or the last value with **Fill gaps** ticked); CSV with a row per value (time, channel, message, signal, value, unit, value name); or MF4 with a channel group per message, for asammdf, MATLAB or CANape. Times are in seconds, as in the trace, or from the first frame of a log. With several channels each column starts with its channel number, such as `2:EngineData.EngineSpeed [rpm]`.
 - In the transmit list, pick a message and press **Add from DBC**, then type physical values (or value-table texts such as `Drive`) in the signal editor beside the list. The frame is encoded for you, and a cyclic row picks up the change on its next send.
 
 Supported: Intel and Motorola signals, signed and float signals, value tables, comments and attributes, simple and extended multiplexing, CAN FD messages, and J1939 messages, which are matched by PGN whatever the priority and source address.

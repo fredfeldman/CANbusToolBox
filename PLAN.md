@@ -1,6 +1,6 @@
 # CANbus Tool Box — Plan
 
-Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; next the open Phase 7 points and the feature backlog.
+Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; Phase 8 (F1 several channels, F2 signal export) done 2026-12-05; next the open Phase 7 points and the rest of the feature backlog.
 
 ## Decisions so far
 
@@ -126,7 +126,7 @@ Status 2026-12-05: items 1–30 are done except the open points below; 398 tests
 - Vendor values written from memory of the headers, to check against PLinApi.h and vxlapi.h before the first hardware test: PLIN `errRcvQueueEmpty = 3`, `TLINRcvMsg` default alignment (40 bytes), XL V4 receive queue 8192–524288 bytes, `XL_CAN_QUEUE_OVERFLOW = 0x100`, the XLchannelConfig busParams offsets and CANOPMODE values.
 - Item 25: gs_usb still reads with one outstanding 200 ms transfer (no overlapped reads); gs_usb has no device abstraction, so its channel code has no tests.
 - Item 26: Kvaser Classic timing still assumes a 16 MHz clock; Vector Classic still ignores user segments (no `xlCanSetChannelParams`).
-- Item 21: signal history has a 5-million-sample budget now, but is still keyed by signal, not by channel and signal.
+- Item 21: signal history has a 5-million-sample budget now; since Phase 8 it is also keyed by channel and signal.
 - Item 22: the MF4 reader streams and has no 2 GiB limit, but sorts records only within a 65,536-frame window per data group; VLSD bytes and SD chains are still held in memory.
 - Item 17: scripts run from the editor unload after the run; code typed into the console does not.
 - Item 20: the history refill after a DBC or filter change runs in 4 ms slices on the UI thread, not on a worker.
@@ -173,6 +173,13 @@ Should fix:
 
 Tests to add: the App project has no tests at all (view models, settings, trace rows); gs_usb has no channel-level tests (needs a device abstraction); no malformed-file tests for BLF and MF4 (link cycles, huge lengths, corrupt container, unfinished BLF); MF4 reading only tested on our own files (DZ, DL/HL, multiple groups, conversions); no drift test for `HardwareClock`; no tests for close-during-send, writer failure, or playback fault on close.
 
+## Phase 8 — several channels and signal export (2026-12-05)
+
+- **F1, several channels.** Connect becomes Add channel while connected; each channel gets the lowest free number. All channels are shown, recorded, decoded and counted (status bar per channel: bus state, load, TEC/REC, notes). A Channel picker sets the active channel, which Send, Replay, the transmit list, scripts, Diagnostics and CANopen use; Disconnect closes it, Disconnect all closes every one. A log playback must be the only channel. The frame dispatcher can give a sink one channel's frames only (`AddSink(sink, channel)`), so ISO-TP, OBD, J1939, CANopen and script clients ignore other channels; signal history and the Signals tab are per channel and signal.
+- **F2, signal export** (`SignalExporter` in CanToolBox.Logging): CSV with a column per signal (optionally filling gaps), CSV with a row per value, or MF4 with one channel group per message (float64 time master and signals, NaN where a multiplexed signal is absent). From the trace in memory or from a log file read twice; all or plotted signals only.
+- Limits: one set of DBC/LDF files for all channels; scripts and the transmit list send on the active channel only; ASC and other classic formats still leave LIN frames out when recording.
+- 411 tests (13 new in `Phase8Tests.cs`). Checked in the app with the CAN and LIN demo devices together: picker, Ch columns, per-channel status, closing the active channel (fixed: the picker cleared the active channel when its item was removed), Disconnect all, export of the trace to CSV and MF4 and of a recorded log to CSV; settings files untouched.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -181,8 +188,8 @@ High value, moderate effort:
 
 | # | Feature | Why | Effort |
 |---|---|---|---|
-| F1 | Several channels open at once | Log powertrain and body together, gateways; the core already routes by channel | S–M |
-| F2 | Export decoded signals to CSV/MF4 | The usual hand-off to Excel, MATLAB, asammdf | S |
+| F1 | ✓ Several channels open at once (Phase 8) | Log powertrain and body together, gateways; the core already routes by channel | S–M |
+| F2 | ✓ Export decoded signals to CSV/MF4 (Phase 8) | The usual hand-off to Excel, MATLAB, asammdf | S |
 | F3 | Logging triggers, pre-trigger ring buffer, file splitting by size/time | Long unattended runs, catching rare faults | M |
 | F4 | Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
 | F5 | Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
@@ -206,7 +213,7 @@ High value, large effort:
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 7: F1 and F2 (cheap, the core is ready), then F3, F5, F6 for reverse-engineering users, then F7 and F8 for automation; F12 and F14 are the biggest professional gaps and F13 the biggest single item.
+Suggested order after Phase 8: F3, F5, F6 for reverse-engineering users, then F7 and F8 for automation; F12 and F14 are the biggest professional gaps and F13 the biggest single item.
 
 ## Notes on adapters
 

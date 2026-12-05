@@ -285,7 +285,11 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
     {
         ArgumentNullException.ThrowIfNull(frame);
         if (!IsRunning) return;
-        foreach (IFrameSink sink in _sinks) sink.OnFrame(frame); // ISO-TP and OBD clients: they keep their own threads
+        // ISO-TP and OBD clients (they keep their own threads) hear only the bus they send on.
+        if (Host.Channel?.FrameChannel() is not int only || frame.Channel == only)
+        {
+            foreach (IFrameSink sink in _sinks) sink.OnFrame(frame);
+        }
         if (Host.Dbc.Find(frame) is { } message) _latest[message] = frame;
         if (_handlers.Length == 0 || frame.Direction != FrameDirection.Rx) return;
         if (Interlocked.Increment(ref _queuedFrames) > MaxQueuedFrames)

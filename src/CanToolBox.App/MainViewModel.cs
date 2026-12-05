@@ -77,7 +77,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly DbcSet _dbc = new();
     private readonly Dictionary<string, DbcDatabase> _dbcByPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly SignalHistory _history;
-    private readonly Dictionary<DbcSignal, SignalRow> _signalRows = [];
+    private readonly Dictionary<SignalSeries, SignalRow> _signalRows = [];
     private readonly List<CanFrame> _historyScratch = [];
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly CanOpenViewModel _canOpen;
@@ -91,12 +91,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private bool _rebuilding;
     private int _rebuildGeneration;
 
-    private IBusChannel? _channel;
-    private BusConfig? _config;
     private LogRecorder? _recorder;
     private CancellationTokenSource? _replayCts;
+    private OpenChannel? _replayTarget;
     private FrameFilter _filter = FrameFilter.All;
     private bool _traceFromFile;
+    private DateTimeOffset? _logStartTime;
     private bool _playbackFinishedShown;
     private long _readSequence;
     private long _statsVersion = -1;
@@ -130,15 +130,20 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         PlotWindow = PlotWindows[1];
         _history = new SignalHistory(_dbc);
         _dbc.Changed += (_, _) => OnDbcChanged();
-        Transmit = new TransmitViewModel(() => _channel, text => StatusText = text, _dbc);
-        Scripts = new ScriptsViewModel(() => _channel, _dbc, _dispatcher, text => StatusText = text);
-        Diagnostics = new DiagnosticsViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
-        _canOpen = new CanOpenViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
+        // The tabs and the transmit list work on the active channel.
+        Transmit = new TransmitViewModel(() => ActiveChannel?.Channel, text => StatusText = text, _dbc);
+        Scripts = new ScriptsViewModel(() => ActiveChannel?.Channel, _dbc, _dispatcher, text => StatusText = text);
+        Diagnostics = new DiagnosticsViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
+        _canOpen = new CanOpenViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
 
         // No disconnecting in the middle of a flash or another diagnostic job.
         Diagnostics.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName == nameof(DiagnosticsViewModel.IsBusy)) DisconnectCommand.NotifyCanExecuteChanged();
+            if (e.PropertyName == nameof(DiagnosticsViewModel.IsBusy))
+            {
+                DisconnectCommand.NotifyCanExecuteChanged();
+                DisconnectAllCommand.NotifyCanExecuteChanged();
+            }
         };
     }
 
@@ -177,7 +182,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         StatusText = $"Added {endpoint.DisplayName}. The bitrate is set on the Linux side; the one chosen here only feeds the bus-load figure.";
     }
 
-    private bool CanForgetBridge() => CanEditSettings && SelectedDevice?.AdapterId == NetworkAdapter.AdapterId;
+    private bool CanForgetBridge() => CanEditSettings && SelectedDevice is { AdapterId: NetworkAdapter.AdapterId } d && !IsOpen(d);
 
     [RelayCommand(CanExecute = nameof(CanForgetBridge))]
     private async Task ForgetBridgeAsync()
@@ -204,6 +209,110 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>Every decoded signal seen, for the Signals tab.</summary>
     public ObservableCollection<SignalRow> SignalRows { get; } = [];
+
+    public IReadOnlyList<string> ExportScopes { get; } = [AllSignals, PlottedSignalsOnly];
+
+    private const string AllSignals = "All signals";
+    private const string PlottedSignalsOnly = "Plotted signals";
+
+    /// <summary>Which signals an export writes.</summary>
+    [ObservableProperty]
+    public partial string ExportScope { get; set; } = AllSignals;
+
+    /// <summary>CSV with a column per signal: repeat last values so every row is complete.</summary>
+    [ObservableProperty]
+    public partial bool ExportFillGaps { get; set; }
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ExportSignalsCommand), nameof(ExportSignalsFromLogCommand))]
+    public partial bool IsExporting { get; set; }
+
+    private bool CanExport() => !_dbc.IsEmpty && !IsExporting;
+
+    /// <summary>Decodes every frame the trace holds (up to its million) and saves the signals.</summary>
+    [RelayCommand(CanExecute = nameof(CanExport))]
+    private async Task ExportSignalsAsync()
+    {
+        var frames = new List<CanFrame>();
+        _trace.CopySince(0, frames, out _, out _);
+        if (frames.Count == 0)
+        {
+            StatusText = "Nothing to export: the trace is empty.";
+            return;
+        }
+
+        if (_dialogs.PickSignalExport($"signals-{DateTime.Now:yyyyMMdd-HHmmss}") is not { } target) return;
+        DateTimeOffset start = _traceFromFile
+            ? _logStartTime ?? DateTimeOffset.Now
+            : HostClock.OriginWallClock.AddTicks(_timeBaseNs / 100);
+        await RunExportAsync(() => frames, target, _timeBaseNs, start, "the trace");
+    }
+
+    /// <summary>Decodes a log file straight to an export, however large, without loading it into the trace.</summary>
+    [RelayCommand(CanExecute = nameof(CanExport))]
+    private async Task ExportSignalsFromLogAsync()
+    {
+        if (_dialogs.PickLogToOpen("Log to decode") is not { } source) return;
+        if (_dialogs.PickSignalExport(Path.GetFileNameWithoutExtension(source) + "-signals") is not { } target) return;
+        DateTimeOffset? start = null;
+        try
+        {
+            start = await Task.Run(() =>
+            {
+                using ILogReader reader = LogFormats.OpenReader(source);
+                using IEnumerator<CanFrame> e = reader.ReadFrames().GetEnumerator();
+                e.MoveNext(); // some formats read their start time with the first records
+                return reader.StartTime;
+            });
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Cannot read {Path.GetFileName(source)}: {ex.Message}";
+            return;
+        }
+
+        // Times from the start of the log, as Open log shows them.
+        await RunExportAsync(() => LogFormats.ReadFrames(source), target, 0, start ?? DateTimeOffset.Now, Path.GetFileName(source));
+    }
+
+    private async Task RunExportAsync(Func<IEnumerable<CanFrame>> frames, SignalExportTarget target, long timeBaseNs, DateTimeOffset start, string what)
+    {
+        HashSet<(int, DbcSignal)>? plotted = ExportScope == PlottedSignalsOnly
+            ? PlottedSignals.Select(r => (r.Series.Channel, r.Series.Signal)).ToHashSet()
+            : null;
+        if (plotted is { Count: 0 })
+        {
+            StatusText = "No signals are plotted: tick Plot for the signals to export, or export all signals.";
+            return;
+        }
+
+        var options = new SignalExportOptions
+        {
+            Format = target.Format,
+            Include = plotted is null ? null : (channel, signal) => plotted.Contains((channel, signal)),
+            TimeBaseNs = timeBaseNs,
+            StartTime = start,
+            FillGaps = ExportFillGaps,
+        };
+        IsExporting = true;
+        StatusText = $"Exporting signals from {what}…";
+        try
+        {
+            DbcSet dbc = _dbc;
+            SignalExportResult result = await Task.Run(() => SignalExporter.Export(frames, dbc, target.Path, options));
+            StatusText = result.Signals == 0
+                ? $"No signals the DBC files know were found in {what}; {Path.GetFileName(target.Path)} holds only the header."
+                : $"Exported {result.Signals:N0} signals, {result.Rows:N0} {(target.Format == SignalExportFormat.CsvLong ? "values" : "rows")} from {result.FramesRead:N0} frames to {target.Path}";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Export failed: {ex.Message}";
+        }
+        finally
+        {
+            IsExporting = false;
+        }
+    }
 
     /// <summary>The signals ticked for plotting, in lane order.</summary>
     public ObservableCollection<SignalRow> PlottedSignals { get; } = [];
@@ -234,6 +343,22 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public event EventHandler? RowsAppended;
 
     public ObservableCollection<DeviceInfo> Devices { get; } = [];
+
+    /// <summary>The buses open now, in the order they were opened.</summary>
+    public ObservableCollection<OpenChannel> OpenChannels { get; } = [];
+
+    /// <summary>
+    /// The channel that Send, Replay, the transmit list, scripts, Diagnostics and CANopen use. Every open channel
+    /// is shown, recorded and decoded; only this one is sent on.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(SendCommand), nameof(ReplayCommand), nameof(DisconnectCommand))]
+    public partial OpenChannel? ActiveChannel { get; set; }
+
+    /// <summary>More than one channel open.</summary>
+    public bool HasSeveralChannels => OpenChannels.Count > 1;
+
+    public string ConnectButtonText => IsConnected ? "Add channel" : "Connect";
 
     public ObservableCollection<int> NominalBitrates { get; } = [];
 
@@ -273,17 +398,19 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty]
     public partial bool CanUseXl { get; set; }
 
+    /// <summary>At least one channel is open.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(CanEditSettings))]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(SendCommand), nameof(ReplayCommand), nameof(OpenLogCommand), nameof(ForgetBridgeCommand))]
+    [NotifyPropertyChangedFor(nameof(ConnectButtonText))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(DisconnectAllCommand), nameof(SendCommand), nameof(ReplayCommand), nameof(OpenLogCommand), nameof(ForgetBridgeCommand))]
     public partial bool IsConnected { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditSettings))]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(OpenLogCommand), nameof(ForgetBridgeCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(DisconnectAllCommand), nameof(OpenLogCommand), nameof(ForgetBridgeCommand))]
     public partial bool IsBusy { get; set; }
 
-    public bool CanEditSettings => !IsConnected && !IsBusy;
+    /// <summary>The device settings are for the next channel opened, so they stay editable while others are open.</summary>
+    public bool CanEditSettings => !IsBusy;
 
     [ObservableProperty]
     public partial bool AutoScroll { get; set; } = true;
@@ -392,6 +519,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         int messages = _dbc.Databases.Sum(d => d.Messages.Count);
         DbcText = _dbc.IsEmpty ? "No DBC" : $"{string.Join(", ", _dbc.Databases.Select(d => d.FileName))} ({messages} messages)";
         UnloadDbcCommand.NotifyCanExecuteChanged();
+        ExportSignalsCommand.NotifyCanExecuteChanged();
+        ExportSignalsFromLogCommand.NotifyCanExecuteChanged();
         _ = RebuildRowsAsync();
         MessageRows.Clear();
         _messageRows.Clear();
@@ -473,20 +602,49 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (!DataBitrates.Contains(SelectedDataBitrate)) SelectedDataBitrate = DataBitrates.Contains(2_000_000) ? 2_000_000 : DataBitrates.FirstOrDefault();
         CanUseFd = caps.SupportsFd;
         CanUseXl = caps.SupportsXl;
-        SendHint = caps.IsLin ? LinSendHint : CanSendHint;
-        if (caps.IsLin && !SendText.StartsWith('L')) SendText = "L20#R";
-        else if (!caps.IsLin && SendText.StartsWith('L')) SendText = "123#DEADBEEF";
+        if (ActiveChannel is null) UpdateSendHint(caps);
         if (!CanUseFd) FdEnabled = false;
         if (!CanUseXl) XlEnabled = false;
     }
 
-    private bool CanConnect() => !IsConnected && !IsBusy && SelectedDevice is not null;
+    partial void OnActiveChannelChanged(OpenChannel? value)
+    {
+        UpdateSendHint(value?.Device.Capabilities ?? SelectedDevice?.Capabilities ?? new AdapterCapabilities());
+        Transmit.OnChannelChanged();
+    }
+
+    /// <summary>The Send box follows the bus it sends on: LIN text for a LIN channel, CAN text otherwise.</summary>
+    private void UpdateSendHint(AdapterCapabilities caps)
+    {
+        SendHint = caps.IsLin ? LinSendHint : CanSendHint;
+        if (caps.IsLin && !SendText.StartsWith('L')) SendText = "L20#R";
+        else if (!caps.IsLin && SendText.StartsWith('L')) SendText = "123#DEADBEEF";
+    }
+
+    private bool IsOpen(DeviceInfo device) =>
+        OpenChannels.Any(o => o.Device.AdapterId == device.AdapterId && o.Device.DeviceId == device.DeviceId);
+
+    private bool CanConnect() => !IsBusy && SelectedDevice is { } d && !IsOpen(d);
 
     [RelayCommand(CanExecute = nameof(CanConnect))]
     private async Task ConnectAsync()
     {
         DeviceInfo device = SelectedDevice!;
         IBusAdapter adapter = _adapters.First(a => a.Id == device.AdapterId);
+
+        // A log playback brings its own channel numbers, so it can't share the trace with live channels.
+        if (adapter is LogPlaybackAdapter && IsConnected)
+        {
+            StatusText = "A log playback has to be the only channel: disconnect the others first.";
+            return;
+        }
+
+        if (OpenChannels.Any(o => o.Channel is LogPlaybackChannel))
+        {
+            StatusText = "A log is playing as a channel: disconnect it before adding live channels.";
+            return;
+        }
+
         var options = new Dictionary<string, string>();
         if (adapter is LogPlaybackAdapter)
         {
@@ -499,7 +657,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         var config = new BusConfig
         {
-            Channel = 1,
+            Channel = OpenChannel.FreeNumber(OpenChannels),
             NominalBitrate = SelectedNominalBitrate,
             FdEnabled = FdEnabled && CanUseFd,
             DataBitrate = SelectedDataBitrate,
@@ -523,21 +681,25 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             if (_traceFromFile) ClearAll(); // a loaded log has its own time base; live frames would not line up with it
-            _channel = channel;
-            _config = config;
-            _timeBaseNs = HostClock.NowNs;
-            _playbackFinishedShown = false;
+            var open = new OpenChannel(channel, device, config);
+            if (!IsConnected)
+            {
+                _timeBaseNs = HostClock.NowNs; // the first channel starts the clock; later ones share it
+                _playbackFinishedShown = false;
+            }
+
             _load.SetBitrates(config.Channel, config.NominalBitrate, config.FdEnabled ? config.DataBitrate : config.NominalBitrate);
             _dispatcher.Attach(channel);
-            IsConnected = true;
+            OpenChannels.Add(open);
+            ChannelsChanged();
+            ActiveChannel = open;
             StatusText = channel is LogPlaybackChannel playback
                 ? $"Playing {Path.GetFileName(playback.Path)} at {ReplaySpeed.Label}{(ReplayLoop ? ", looping" : string.Empty)}"
-                : $"Connected: {device.DisplayName}, {Describe(config)}";
+                : $"{(OpenChannels.Count > 1 ? $"Channel {config.Channel}" : "Connected")}: {device.DisplayName}, {OpenChannel.Describe(config)}";
             if (channel is SlcanChannel { FirmwareVersion: { } version }) StatusText += $", firmware {version}";
             if (channel is VectorChannel { HasInitAccess: false }) StatusText += "; another application set this channel up, so its bitrate applies";
             if (adapter is NetworkAdapter) StatusText += "; the bitrate is whatever the Linux interface is set to";
             if (channel is PlinChannel plin) StatusText += plin.IsMaster ? ", LIN master" : ", LIN slave (listen only)";
-            Transmit.OnChannelChanged();
         }
         catch (Exception ex)
         {
@@ -564,15 +726,38 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     // Not while a diagnostic job (a flash, say) is using the bus.
-    private bool CanDisconnect() => IsConnected && !IsBusy && !Diagnostics.IsBusy;
+    private bool CanDisconnect() => ActiveChannel is not null && !IsBusy && !Diagnostics.IsBusy;
 
+    /// <summary>Closes the active channel; another open one becomes active.</summary>
     [RelayCommand(CanExecute = nameof(CanDisconnect))]
     private async Task DisconnectAsync()
+    {
+        OpenChannel closing = ActiveChannel!;
+        IsBusy = true;
+        try
+        {
+            await CloseChannelAsync(closing);
+            StatusText = IsConnected ? $"Closed channel {closing}" : "Not connected";
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Error while disconnecting: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private bool CanDisconnectAll() => HasSeveralChannels && !IsBusy && !Diagnostics.IsBusy;
+
+    [RelayCommand(CanExecute = nameof(CanDisconnectAll))]
+    private async Task DisconnectAllAsync()
     {
         IsBusy = true;
         try
         {
-            await CloseChannelAsync();
+            await CloseAllChannelsAsync();
             StatusText = "Not connected";
         }
         catch (Exception ex)
@@ -585,13 +770,25 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>Brings the connected state and the commands up to date after a channel opened or closed.</summary>
+    private void ChannelsChanged()
+    {
+        IsConnected = OpenChannels.Count > 0;
+        OnPropertyChanged(nameof(HasSeveralChannels));
+        ConnectCommand.NotifyCanExecuteChanged();
+        DisconnectAllCommand.NotifyCanExecuteChanged();
+        ForgetBridgeCommand.NotifyCanExecuteChanged();
+    }
+
     [RelayCommand]
     private void Clear() => ClearAll();
 
-    [RelayCommand(CanExecute = nameof(IsConnected))]
+    private bool HasActiveChannel() => ActiveChannel is not null;
+
+    [RelayCommand(CanExecute = nameof(HasActiveChannel))]
     private async Task SendAsync()
     {
-        if (_channel is null) return;
+        if (ActiveChannel?.Channel is not { } channel) return;
         if (!CandumpText.TryParse(SendText, out CanFrame? frame, out string? error))
         {
             StatusText = $"Cannot send: {error}";
@@ -600,7 +797,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         try
         {
-            await _channel.SendAsync(frame);
+            await channel.SendAsync(frame);
         }
         catch (Exception ex)
         {
@@ -707,6 +904,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
                 return (n, reader.StartTime);
             });
+            _logStartTime = start;
 
             _readingLog = false;
             _rateWindowStartCount = _trace.TotalCount;
@@ -738,7 +936,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private bool CanReplay() => IsConnected && _config is { ListenOnly: false };
+    private bool CanReplay() => ActiveChannel is { Config.ListenOnly: false };
 
     // Concurrent so the same button can stop a replay that is running.
     [RelayCommand(CanExecute = nameof(CanReplay), AllowConcurrentExecutions = true)]
@@ -750,12 +948,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        if (_channel is not { } channel || _config is not { } config) return;
+        if (ActiveChannel is not { } target) return;
+        IBusChannel channel = target.Channel;
+        BusConfig config = target.Config;
         string? path = _dialogs.PickLogToOpen("Log to send onto the bus");
         if (path is null) return;
 
         using var cts = new CancellationTokenSource();
         _replayCts = cts;
+        _replayTarget = target;
         IsReplaying = true;
         long skipped = 0;
         StatusText = $"Replaying {Path.GetFileName(path)} at {ReplaySpeed.Label}{(ReplayLoop ? ", looping" : string.Empty)}";
@@ -788,6 +989,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         finally
         {
             _replayCts = null;
+            _replayTarget = null;
             IsReplaying = false;
         }
     }
@@ -822,7 +1024,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             await StepAsync("connecting", () => connecting.WaitAsync(TimeSpan.FromSeconds(10)));
         }
 
-        await StepAsync("closing the device", CloseChannelAsync);
+        await StepAsync("closing the devices", CloseAllChannelsAsync);
         await StepAsync("frame dispatcher", () => _dispatcher.DisposeAsync().AsTask());
         Step("network adapter", _network.Dispose);
     }
@@ -851,19 +1053,39 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
-    private async Task CloseChannelAsync()
+    /// <summary>Closes one channel. Frames it already delivered stay in the trace.</summary>
+    private async Task CloseChannelAsync(OpenChannel open)
     {
-        if (_replayCts is { } replay) await replay.CancelAsync();
-        IBusChannel? channel = _channel;
-        _channel = null;
-        if (_config is { } config) _load.RemoveChannel(config.Channel);
-        _config = null;
-        IsConnected = false;
-        _loadText = string.Empty;
-        Transmit.OnChannelChanged();
-        if (channel is null) return;
-        await _dispatcher.DetachAsync(channel);
-        await channel.DisposeAsync();
+        if (ReferenceEquals(_replayTarget, open) && _replayCts is { } replay) await replay.CancelAsync();
+        // Chosen before the removal: removing the selected item makes the picker set ActiveChannel to null.
+        bool wasActive = ReferenceEquals(ActiveChannel, open);
+        if (wasActive) ActiveChannel = OpenChannels.LastOrDefault(o => !ReferenceEquals(o, open));
+        OpenChannels.Remove(open);
+        _load.RemoveChannel(open.Number);
+        if (wasActive && ActiveChannel is null) ActiveChannel = OpenChannels.LastOrDefault();
+        ChannelsChanged();
+        if (!IsConnected) _loadText = string.Empty;
+        await _dispatcher.DetachAsync(open.Channel);
+        await open.Channel.DisposeAsync();
+    }
+
+    /// <summary>Closes every channel; one that fails to close doesn't keep the others open.</summary>
+    private async Task CloseAllChannelsAsync()
+    {
+        Exception? first = null;
+        foreach (OpenChannel open in OpenChannels.Reverse().ToList())
+        {
+            try
+            {
+                await CloseChannelAsync(open);
+            }
+            catch (Exception ex)
+            {
+                first ??= ex;
+            }
+        }
+
+        if (first is not null) throw first;
     }
 
     private void ClearAll()
@@ -938,11 +1160,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             TimeBaseNs = _timeBaseNs;
-            PlotEndNs = IsConnected && _channel is not LogPlaybackChannel { Finished: true } ? now : 0;
+            PlotEndNs = IsConnected && !OpenChannels.All(o => o.Channel is LogPlaybackChannel { Finished: true }) ? now : 0;
             if (PlottedSignals.Count > 0) PlotDataChanged?.Invoke(this, EventArgs.Empty);
         }
 
-        if (_channel is LogPlaybackChannel { Finished: true } playback && !_playbackFinishedShown)
+        if (OpenChannels.Select(o => o.Channel).OfType<LogPlaybackChannel>().FirstOrDefault(p => p.Finished) is { } playback && !_playbackFinishedShown)
         {
             _playbackFinishedShown = true;
             StatusText = playback.PlaybackError is { } err
@@ -957,9 +1179,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _lastSecondNs = now;
             _rateWindowStartCount = total;
             _rateText = string.Create(CultureInfo.InvariantCulture, $"{rate:N0}/s");
-            _loadText = _config is { } config && _load.TakeLoad(now).TryGetValue(config.Channel, out double load)
-                ? string.Create(CultureInfo.InvariantCulture, $"   Load {load * 100:0.0}%")
-                : string.Empty;
+            _loadText = LoadText(_load.TakeLoad(now));
             UpdateCounters();
         }
     }
@@ -1048,10 +1268,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         long timeBase = _timeBaseNs;
         foreach (SignalSeries series in _history.All())
         {
-            if (!_signalRows.TryGetValue(series.Signal, out SignalRow? row))
+            if (!_signalRows.TryGetValue(series, out SignalRow? row))
             {
                 row = new SignalRow(series, OnPlotToggled);
-                _signalRows.Add(series.Signal, row);
+                _signalRows.Add(series, row);
                 int at = 0;
                 while (at < SignalRows.Count && SignalRow.Compare(SignalRows[at], row) < 0) at++;
                 SignalRows.Insert(at, row);
@@ -1065,12 +1285,21 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         string counters = string.Create(CultureInfo.InvariantCulture,
             $"Rx {_counters.Rx:N0}   Tx {_counters.Tx:N0}   Errors {_counters.Errors:N0}   {_rateText}{_loadText}");
-        if (_channel?.Status is { } st)
+        if (OpenChannels.Count == 1)
         {
+            BusStatus st = OpenChannels[0].Channel.Status;
             BusStateText = $"Bus: {st.State}";
-            if (st.TransmitErrorCounter is int tec) counters += $"   TEC {tec} REC {st.ReceiveErrorCounter}";
-            if (st.DroppedFrames > 0) counters += $"   Dropped: {st.DroppedFrames:N0}";
-            if (st.AdapterErrors > 0) counters += $"   Adapter errors: {st.AdapterErrors:N0}";
+            counters += StatusNotes(st);
+        }
+        else if (OpenChannels.Count > 1)
+        {
+            // Per channel: "Bus 1: ErrorActive · 2: BusOff", and each channel's error counters after the totals.
+            BusStateText = "Bus " + string.Join(" · ", OpenChannels.Select(o => $"{o.Number}: {o.Channel.Status.State}"));
+            foreach (OpenChannel o in OpenChannels)
+            {
+                string notes = StatusNotes(o.Channel.Status);
+                if (notes.Length > 0) counters += $"   [{o.Number}]{notes}";
+            }
         }
         else
         {
@@ -1085,6 +1314,24 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
 
         CountersText = counters;
+    }
+
+    private static string StatusNotes(BusStatus st)
+    {
+        string notes = string.Empty;
+        if (st.TransmitErrorCounter is int tec) notes += $"   TEC {tec} REC {st.ReceiveErrorCounter}";
+        if (st.DroppedFrames > 0) notes += $"   Dropped: {st.DroppedFrames:N0}";
+        if (st.AdapterErrors > 0) notes += $"   Adapter errors: {st.AdapterErrors:N0}";
+        return notes;
+    }
+
+    /// <summary>"Load 4.1%" for one channel, "Load 1: 4.1% · 2: 0.3%" for several.</summary>
+    private string LoadText(IReadOnlyDictionary<int, double> loads)
+    {
+        var shown = OpenChannels.Where(o => loads.ContainsKey(o.Number)).ToList();
+        if (shown.Count == 0) return string.Empty;
+        if (shown.Count == 1 && OpenChannels.Count == 1) return string.Create(CultureInfo.InvariantCulture, $"   Load {loads[shown[0].Number] * 100:0.0}%");
+        return "   Load " + string.Join(" · ", shown.Select(o => string.Create(CultureInfo.InvariantCulture, $"{o.Number}: {loads[o.Number] * 100:0.0}%")));
     }
 
     private static bool CanSendOn(BusConfig config, bool lin, CanFrame frame) =>
@@ -1102,14 +1349,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private static string DroppedNote(long dropped) =>
         dropped > 0 ? $"; {dropped:N0} lost because the disk could not keep up" : string.Empty;
 
-    private static string Describe(BusConfig c)
-    {
-        string text = c.NominalBitrate < 50_000 ? $"{c.NominalBitrate:N0} baud" : $"{c.NominalBitrate / 1000.0:0.###} kbit/s";
-        if (c.FdEnabled) text += $", FD data {c.DataBitrate / 1_000_000.0:0.###} Mbit/s";
-        if (c.XlEnabled) text += ", XL";
-        if (c.ListenOnly) text += ", listen-only";
-        return text;
-    }
 
     private static SolidColorBrush Frozen(byte r, byte g, byte b)
     {

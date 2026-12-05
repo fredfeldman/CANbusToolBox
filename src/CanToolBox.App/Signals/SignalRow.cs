@@ -17,6 +17,7 @@ public sealed partial class SignalRow : ObservableObject
         _plotChanged = plotChanged;
         DbcMessage m = series.Message;
         DbcSignal s = series.Signal;
+        Channel = series.Channel.ToString(CultureInfo.InvariantCulture);
         MessageName = m.Name;
         Id = m.IdText;
         Name = s.Name;
@@ -27,6 +28,9 @@ public sealed partial class SignalRow : ObservableObject
     }
 
     public SignalSeries Series { get; }
+
+    /// <summary>The channel the signal arrived on.</summary>
+    public string Channel { get; }
 
     public string MessageName { get; }
 
@@ -81,6 +85,7 @@ public sealed partial class SignalRow : ObservableObject
     public static int Compare(SignalRow a, SignalRow b)
     {
         int c = string.Compare(a.MessageName, b.MessageName, StringComparison.OrdinalIgnoreCase);
+        if (c == 0) c = a.Series.Channel.CompareTo(b.Series.Channel);
         return c != 0 ? c : a.Order.CompareTo(b.Order);
     }
 

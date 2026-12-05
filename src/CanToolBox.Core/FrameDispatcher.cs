@@ -14,19 +14,28 @@ public sealed class FrameDispatcher : IAsyncDisposable
 {
     private readonly object _lock = new();
     private readonly Dictionary<IBusChannel, (Task Loop, CancellationTokenSource Cts)> _channels = [];
-    private IFrameSink[] _sinks = [];
+    private Subscription[] _sinks = [];
 
     /// <summary>Raised when a sink throws. The frame still reaches the other sinks.</summary>
     public event EventHandler<Exception>? SinkFailed;
 
-    public void AddSink(IFrameSink sink)
+    /// <summary>Hands <paramref name="sink"/> every frame from every channel.</summary>
+    public void AddSink(IFrameSink sink) => AddSink(sink, null);
+
+    /// <summary>
+    /// Hands <paramref name="sink"/> the frames of one channel only (by <see cref="CanFrame.Channel"/>), or of every
+    /// channel when <paramref name="channel"/> is null. Protocol clients use this so a bus they don't talk on can't
+    /// answer them.
+    /// </summary>
+    public void AddSink(IFrameSink sink, int? channel)
     {
-        lock (_lock) _sinks = [.. _sinks, sink];
+        ArgumentNullException.ThrowIfNull(sink);
+        lock (_lock) _sinks = [.. _sinks, new Subscription(sink, channel)];
     }
 
     public void RemoveSink(IFrameSink sink)
     {
-        lock (_lock) _sinks = _sinks.Where(s => !ReferenceEquals(s, sink)).ToArray();
+        lock (_lock) _sinks = _sinks.Where(s => !ReferenceEquals(s.Sink, sink)).ToArray();
     }
 
     /// <summary>Starts dispatching frames from <paramref name="channel"/>.</summary>
@@ -74,12 +83,13 @@ public sealed class FrameDispatcher : IAsyncDisposable
             {
                 while (reader.TryRead(out CanFrame? frame))
                 {
-                    IFrameSink[] sinks = Volatile.Read(ref _sinks);
-                    foreach (IFrameSink sink in sinks)
+                    Subscription[] sinks = Volatile.Read(ref _sinks);
+                    foreach (Subscription s in sinks)
                     {
+                        if (s.Channel is int only && frame.Channel != only) continue;
                         try
                         {
-                            sink.OnFrame(frame);
+                            s.Sink.OnFrame(frame);
                         }
                         catch (Exception ex)
                         {
@@ -93,4 +103,6 @@ public sealed class FrameDispatcher : IAsyncDisposable
         {
         }
     }
+
+    private sealed record Subscription(IFrameSink Sink, int? Channel);
 }

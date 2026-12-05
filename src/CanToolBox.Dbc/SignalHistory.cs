@@ -15,13 +15,17 @@ public sealed class SignalSeries
     private int _count;
 
     /// <param name="capacity">The most samples to keep; asked on every sample, so it may shrink as other series appear.</param>
-    internal SignalSeries(DbcMessage message, DbcSignal signal, Func<int> capacity, object sharedLock)
+    internal SignalSeries(int channel, DbcMessage message, DbcSignal signal, Func<int> capacity, object sharedLock)
     {
+        Channel = channel;
         Message = message;
         Signal = signal;
         _lock = sharedLock;
         _capacity = capacity;
     }
+
+    /// <summary>The channel the frames came from: the same message on two buses makes two series.</summary>
+    public int Channel { get; }
 
     public DbcMessage Message { get; }
 
@@ -146,8 +150,8 @@ public sealed class SignalSeries
 /// <remarks>
 /// Memory is bounded by <paramref name="totalSamples"/> across all series (16 bytes a sample): each series keeps
 /// at most <paramref name="samplesPerSignal"/>, and fewer once so many signals are seen that the budget would be
-/// exceeded (the budget shared equally, oldest samples dropped first). History is kept per signal, not per channel:
-/// the same message arriving on two channels feeds one series.
+/// exceeded (the budget shared equally, oldest samples dropped first). History is kept per channel and signal:
+/// the same message arriving on two channels makes two series.
 /// </remarks>
 /// <param name="dbc">The databases that decode the frames.</param>
 /// <param name="samplesPerSignal">The most samples one series keeps.</param>
@@ -161,7 +165,7 @@ public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000, int
     public const int MinSamplesPerSignal = 100;
 
     private readonly object _lock = new();
-    private readonly Dictionary<DbcSignal, SignalSeries> _series = [];
+    private readonly Dictionary<(int Channel, DbcSignal Signal), SignalSeries> _series = [];
     private readonly int _maxPerSeries = samplesPerSignal;
     private readonly int _totalSamples = totalSamples;
     private int _perSeries = samplesPerSignal;
@@ -175,9 +179,16 @@ public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000, int
         }
     }
 
+    /// <summary>The series of <paramref name="signal"/> on <paramref name="channel"/>, or null when none arrived yet.</summary>
+    public SignalSeries? Get(DbcSignal signal, int channel)
+    {
+        lock (_lock) return _series.GetValueOrDefault((channel, signal));
+    }
+
+    /// <summary>The series of <paramref name="signal"/> on the lowest channel it arrived on, or null.</summary>
     public SignalSeries? Get(DbcSignal signal)
     {
-        lock (_lock) return _series.GetValueOrDefault(signal);
+        lock (_lock) return _series.Values.Where(s => ReferenceEquals(s.Signal, signal)).MinBy(s => s.Channel);
     }
 
     /// <summary>Every signal seen so far.</summary>
@@ -215,10 +226,10 @@ public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000, int
         {
             foreach (DecodedSignal d in decoded)
             {
-                if (!_series.TryGetValue(d.Signal, out SignalSeries? s))
+                if (!_series.TryGetValue((frame.Channel, d.Signal), out SignalSeries? s))
                 {
-                    s = new SignalSeries(message, d.Signal, () => _perSeries, _lock);
-                    _series.Add(d.Signal, s);
+                    s = new SignalSeries(frame.Channel, message, d.Signal, () => _perSeries, _lock);
+                    _series.Add((frame.Channel, d.Signal), s);
                     _perSeries = Math.Clamp(_totalSamples / _series.Count, Math.Min(MinSamplesPerSignal, _maxPerSeries), _maxPerSeries);
                 }
 

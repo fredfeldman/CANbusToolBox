@@ -664,7 +664,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         transport.Problem += (_, p) => Log("!", p, true);
         var uds = new UdsClient(transport);
         uds.Exchanged += (_, e) => LogExchange(e.Request, e.Response, e.Error, e.Duration);
-        _dispatcher.AddSink(transport);
+        _dispatcher.AddSink(transport, channel.FrameChannel());
         try
         {
             await body(uds, ct);
@@ -684,7 +684,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             if (e.Responses.Count == 0) Log("←", "no answer", false);
             foreach (ObdResponse r in e.Responses) Log("←", $"{r.EcuId:X3}  {UdsClient.Hex(r.Data)}", false);
         };
-        _dispatcher.AddSink(obd);
+        _dispatcher.AddSink(obd, channel.FrameChannel());
         try
         {
             await body(obd, ct);
@@ -774,7 +774,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         };
         node.Problem += (_, p) => Log("!", "J1939: " + p, true);
         _j1939 = node;
-        _dispatcher.AddSink(node);
+        _dispatcher.AddSink(node, channel.FrameChannel());
     }
 
     private J1939NodeRow NodeRow(byte address)

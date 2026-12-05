@@ -80,6 +80,9 @@ public abstract class BusChannelBase : IBusChannel
     /// </summary>
     protected virtual bool StampChannel => true;
 
+    /// <summary>True when every frame this channel publishes carries <see cref="BusConfig.Channel"/>.</summary>
+    public bool CarriesOneChannel => StampChannel;
+
     public async ValueTask SendAsync(CanFrame frame, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -248,5 +251,19 @@ public abstract class BusChannelBase : IBusChannel
                 }
             }
         }
+    }
+}
+
+/// <summary>Helpers for any <see cref="IBusChannel"/>.</summary>
+public static class BusChannelExtensions
+{
+    /// <summary>
+    /// The channel number this channel's frames carry, for <see cref="FrameDispatcher.AddSink(IFrameSink, int?)"/>;
+    /// null when it passes on several (a log playback keeps the numbers recorded in the file).
+    /// </summary>
+    public static int? FrameChannel(this IBusChannel channel)
+    {
+        ArgumentNullException.ThrowIfNull(channel);
+        return channel is BusChannelBase { CarriesOneChannel: false } ? null : channel.Config.Channel;
     }
 }

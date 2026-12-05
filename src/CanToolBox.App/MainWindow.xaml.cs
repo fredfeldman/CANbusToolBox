@@ -131,6 +131,26 @@ public partial class MainWindow : Window, IFileDialogs
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
+    public SignalExportTarget? PickSignalExport(string suggestedName)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Export decoded signals",
+            Filter = "CSV, a column per signal (*.csv)|*.csv|CSV, a row per value (*.csv)|*.csv|MF4, a channel group per message (*.mf4)|*.mf4",
+            FileName = suggestedName,
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+        if (dialog.ShowDialog(this) != true) return null;
+        SignalExportFormat format = dialog.FilterIndex switch
+        {
+            2 => SignalExportFormat.CsvLong,
+            3 => SignalExportFormat.Mf4,
+            _ => System.IO.Path.GetExtension(dialog.FileName).Equals(".mf4", StringComparison.OrdinalIgnoreCase) ? SignalExportFormat.Mf4 : SignalExportFormat.CsvWide,
+        };
+        return new SignalExportTarget(dialog.FileName, format);
+    }
+
     public string? PickEdsToOpen()
     {
         string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");

@@ -43,8 +43,23 @@
                 <CheckBox Content="Listen only" Margin="8,0,0,0" VerticalAlignment="Center" IsChecked="{Binding ListenOnly}"
                           IsEnabled="{Binding CanEditSettings}" />
                 <Separator />
-                <Button Content="Connect" Padding="8,2" Command="{Binding ConnectCommand}" />
-                <Button Content="Disconnect" Padding="8,2" Command="{Binding DisconnectCommand}" />
+                <Button Content="{Binding ConnectButtonText}" Padding="8,2" Command="{Binding ConnectCommand}" AutomationProperties.Name="Connect"
+                        ToolTip="Open the selected device. With a channel already open, it opens as the next channel and both are shown and recorded." />
+                <Button Content="Disconnect" Padding="8,2" Command="{Binding DisconnectCommand}" ToolTip="Close the active channel" />
+                <TextBlock Style="{StaticResource Label}" Text="Channel" Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}" />
+                <ComboBox Width="200" ItemsSource="{Binding OpenChannels}" SelectedItem="{Binding ActiveChannel}" AutomationProperties.Name="Active channel"
+                          Visibility="{Binding IsConnected, Converter={StaticResource BoolToVisibility}}"
+                          ToolTip="The channel Send, Replay, the transmit list, scripts, Diagnostics and CANopen use. Every open channel is shown and recorded.">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock>
+                                <Run Text="{Binding Mode=OneWay}" /><Run Text="  " /><Run Text="{Binding Settings, Mode=OneWay}" Foreground="Gray" />
+                            </TextBlock>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Content="Disconnect all" Padding="8,2" Command="{Binding DisconnectAllCommand}"
+                        Visibility="{Binding HasSeveralChannels, Converter={StaticResource BoolToVisibility}}" />
                 <Separator />
                 <ToggleButton Content="Pause" Padding="8,2" IsChecked="{Binding Paused}" />
                 <CheckBox Content="Auto-scroll" Margin="8,0,0,0" VerticalAlignment="Center" IsChecked="{Binding AutoScroll}" />
@@ -175,31 +190,46 @@
                     </DataGrid>
                 </TabItem>
                 <TabItem Header="Signals">
-                    <DataGrid x:Name="SignalGrid" ItemsSource="{Binding SignalRows}"
-                              AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
-                              HeadersVisibility="Column" GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
-                              EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" FontSize="12">
-                        <DataGrid.Columns>
-                            <DataGridTemplateColumn Header="Plot" Width="40" SortMemberPath="Plot">
-                                <DataGridTemplateColumn.CellTemplate>
-                                    <DataTemplate>
-                                        <CheckBox IsChecked="{Binding Plot, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center"
-                                                  AutomationProperties.Name="{Binding Name, StringFormat=Plot {0}}" />
-                                    </DataTemplate>
-                                </DataGridTemplateColumn.CellTemplate>
-                            </DataGridTemplateColumn>
-                            <DataGridTextColumn Header="Message" Binding="{Binding MessageName}" Width="140" IsReadOnly="True" />
-                            <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" IsReadOnly="True" FontFamily="Consolas" />
-                            <DataGridTextColumn Header="Signal" Binding="{Binding Name}" Width="170" IsReadOnly="True" />
-                            <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="100" IsReadOnly="True" FontFamily="Consolas" />
-                            <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="60" IsReadOnly="True" />
-                            <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="110" IsReadOnly="True" />
-                            <DataGridTextColumn Header="Raw" Binding="{Binding Raw}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
-                            <DataGridTextColumn Header="Updated (s)" Binding="{Binding Updated}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
-                            <DataGridTextColumn Header="Range" Binding="{Binding Range}" Width="130" IsReadOnly="True" />
-                            <DataGridTextColumn Header="Comment" Binding="{Binding Comment}" Width="*" IsReadOnly="True" />
-                        </DataGrid.Columns>
-                    </DataGrid>
+                    <DockPanel>
+                        <WrapPanel DockPanel.Dock="Top" Margin="2,2,2,4">
+                            <TextBlock Style="{StaticResource Label}" Text="Export" />
+                            <ComboBox Width="150" ItemsSource="{Binding ExportScopes}" SelectedItem="{Binding ExportScope}" AutomationProperties.Name="Signals to export"
+                                      ToolTip="Which signals go into the file" />
+                            <CheckBox Content="Fill gaps" Margin="8,0,0,0" VerticalAlignment="Center" IsChecked="{Binding ExportFillGaps}"
+                                      ToolTip="CSV with a column per signal: repeat a signal's last value in rows where its message did not come, so every row is complete" />
+                            <Button Content="Export signals…" Margin="8,0,0,0" Padding="8,2" Command="{Binding ExportSignalsCommand}"
+                                    ToolTip="Decode what the trace holds and save it as CSV (a column per signal, or a row per value) or MF4" />
+                            <Button Content="Export from a log file…" Margin="4,0,0,0" Padding="8,2" Command="{Binding ExportSignalsFromLogCommand}"
+                                    ToolTip="Decode a whole log file (any size) without loading it into the trace" />
+                        </WrapPanel>
+
+                        <DataGrid x:Name="SignalGrid" ItemsSource="{Binding SignalRows}"
+                                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                  HeadersVisibility="Column" GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
+                                  EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" FontSize="12">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="Plot" Width="40" SortMemberPath="Plot">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Plot, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center"
+                                                      AutomationProperties.Name="{Binding Name, StringFormat=Plot {0}}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Message" Binding="{Binding MessageName}" Width="140" IsReadOnly="True" />
+                                <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" IsReadOnly="True" FontFamily="Consolas" />
+                                <DataGridTextColumn Header="Signal" Binding="{Binding Name}" Width="170" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="100" IsReadOnly="True" FontFamily="Consolas" />
+                                <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="60" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="110" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Raw" Binding="{Binding Raw}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
+                                <DataGridTextColumn Header="Updated (s)" Binding="{Binding Updated}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
+                                <DataGridTextColumn Header="Range" Binding="{Binding Range}" Width="130" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Comment" Binding="{Binding Comment}" Width="*" IsReadOnly="True" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
                 </TabItem>
                 <TabItem x:Name="PlotTab" Header="Plot">
                     <DockPanel>

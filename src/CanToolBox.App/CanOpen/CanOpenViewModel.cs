@@ -419,7 +419,7 @@ public sealed partial class CanOpenViewModel : ObservableObject
             }
         });
         _master = master;
-        _dispatcher.AddSink(master);
+        _dispatcher.AddSink(master, channel.FrameChannel());
 
         // Start with the demo node's EDS on the demo device, so its objects and PDO are named at once.
         if (_edsPath is null && channel.Device.AdapterId == "virtual" && channel.Device.DeviceId == "demo") _edsIsDemo = true;
