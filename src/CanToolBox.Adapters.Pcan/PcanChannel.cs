@@ -105,9 +105,13 @@ public sealed class PcanChannel : BusChannelBase
     {
         _stop = true;
         _received.Set();
-        await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        bool joined = await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+
+        // The channel handle is only a number: calls on it after this fail cleanly, so it is always released.
         PcanNative.Uninitialize(_handle);
-        _received.Dispose();
+
+        // A reader that did not stop may still wait on the event; leak it rather than free a handle in use.
+        if (joined) _received.Dispose();
     }
 
     private void ReadLoop()
@@ -115,16 +119,25 @@ public sealed class PcanChannel : BusChannelBase
         long nextStatusPoll = 0;
         while (!_stop)
         {
-            _received.WaitOne(100);
-            if (_stop) break;
-            Drain();
-
-            long now = Environment.TickCount64;
-            if (now >= nextStatusPoll)
+            try
             {
-                nextStatusPoll = now + StatusPollMs;
-                BusState state = StateOf(PcanNative.GetStatus(_handle));
-                if (Status.State != state) UpdateStatus(s => s with { State = state });
+                _received.WaitOne(100);
+                if (_stop) break;
+                Drain();
+
+                long now = Environment.TickCount64;
+                if (now >= nextStatusPoll)
+                {
+                    nextStatusPoll = now + StatusPollMs;
+                    BusState state = StateOf(PcanNative.GetStatus(_handle));
+                    if (Status.State != state) UpdateStatus(s => s with { State = state });
+                }
+            }
+            catch (Exception)
+            {
+                // Never let a bad message or a failing subscriber end the reader, and with it the process.
+                CountAdapterError();
+                Thread.Sleep(10);
             }
         }
     }
@@ -149,18 +162,28 @@ public sealed class PcanChannel : BusChannelBase
             if ((status & PcanNative.QRcvEmpty) != 0) return;
             if ((status & (PcanNative.Overrun | PcanNative.QOverrun)) != 0)
             {
-                UpdateStatus(s => s with { DroppedFrames = s.DroppedFrames + 1 });
+                CountDroppedFrames();
             }
 
             if (frame is null)
             {
-                if (status != PcanNative.Ok && (status & (PcanNative.Overrun | PcanNative.QOverrun | PcanNative.BusLight | PcanNative.BusHeavy | PcanNative.BusPassive | PcanNative.BusOff)) == 0)
+                const uint busStates = PcanNative.BusLight | PcanNative.BusHeavy | PcanNative.BusPassive | PcanNative.BusOff;
+                if ((status & busStates) != 0)
                 {
-                    UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
+                    // The bus state stays in every read result until it changes, so reading again would spin:
+                    // note the state and wait for the next receive event instead.
+                    BusState state = StateOf(status);
+                    if (Status.State != state) UpdateStatus(s => s with { State = state });
                     return;
                 }
 
-                continue;
+                if (status != PcanNative.Ok && (status & (PcanNative.Overrun | PcanNative.QOverrun)) == 0)
+                {
+                    CountAdapterError();
+                    return;
+                }
+
+                continue; // a status message was taken from the queue, or an overrun was reported once: read on
             }
 
             if (frame.Direction == FrameDirection.TxEcho && !Config.ReceiveOwnMessages) continue;

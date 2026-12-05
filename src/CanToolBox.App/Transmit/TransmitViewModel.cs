@@ -85,6 +85,24 @@ public sealed partial class TransmitViewModel : ObservableObject
         _dbc = dbc;
         _storePath = storePath ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "CANbusToolBox", "transmit.json");
         Load();
+        Items.CollectionChanged += (_, _) => PostSave();
+    }
+
+    private bool _savePosted;
+
+    // Rows added, removed or moved: save once the current command is done (adding a schedule inserts many rows).
+    private void PostSave()
+    {
+        if (_savePosted) return;
+        if (SynchronizationContext.Current is { } context)
+        {
+            _savePosted = true;
+            context.Post(_ => { _savePosted = false; Save(); }, null);
+        }
+        else
+        {
+            Save();
+        }
     }
 
     public ObservableCollection<TransmitItem> Items { get; } = [];
@@ -549,14 +567,27 @@ public sealed partial class TransmitViewModel : ObservableObject
         {
             if (File.Exists(_storePath))
             {
-                List<Stored>? stored = JsonSerializer.Deserialize<List<Stored>>(File.ReadAllText(_storePath));
-                foreach (Stored s in stored ?? [])
+                List<Stored?>? stored = JsonSerializer.Deserialize<List<Stored?>>(File.ReadAllText(_storePath));
+                foreach (Stored? s in stored ?? [])
                 {
-                    Items.Add(new TransmitItem { Enabled = s.Enabled, FrameText = s.Frame, CycleMs = s.CycleMs, Burst = Math.Max(1, s.Burst), Comment = s.Comment ?? string.Empty });
+                    if (s is null) continue;
+                    Items.Add(new TransmitItem
+                    {
+                        Enabled = s.Enabled,
+                        FrameText = s.Frame ?? string.Empty,
+                        CycleMs = s.CycleMs,
+                        Burst = Math.Max(1, s.Burst),
+                        Comment = s.Comment ?? string.Empty,
+                    });
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (JsonException ex)
+        {
+            string? kept = SafeFile.SetAside(_storePath);
+            _report($"Could not read the saved transmit list: {ex.Message}" + (kept is null ? string.Empty : $" (kept as {Path.GetFileName(kept)})"));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _report($"Could not read the saved transmit list: {ex.Message}");
         }
@@ -568,15 +599,15 @@ public sealed partial class TransmitViewModel : ObservableObject
         }
     }
 
-    private void Save()
+    /// <summary>Writes the list to its file (also done on shutdown and after rows are added, removed or moved).</summary>
+    public void Save()
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(_storePath)!);
             var stored = Items.Select(i => new Stored(i.Enabled, i.FrameText, i.CycleMs, i.Burst, i.Comment)).ToList();
-            File.WriteAllText(_storePath, JsonSerializer.Serialize(stored, new JsonSerializerOptions { WriteIndented = true }));
+            SafeFile.WriteAllText(_storePath, JsonSerializer.Serialize(stored, new JsonSerializerOptions { WriteIndented = true }));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
         {
             // Losing the list is a nuisance, not a reason to stop the app from closing.
             System.Diagnostics.Debug.WriteLine($"Could not save the transmit list: {ex.Message}");

@@ -210,7 +210,9 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         if (!ReferenceEquals(channel, _attached)) Reattach(channel);
         IsConnected = channel is not null;
 
-        if (KeepAlive && channel is not null && DateTime.UtcNow - _lastTesterPresent > TimeSpan.FromSeconds(2))
+        // Not while an operation runs: a TesterPresent in the middle of a segmented transfer would break it off
+        // at the ECU, and the operation's own requests keep the session alive meanwhile.
+        if (KeepAlive && !IsBusy && channel is not null && DateTime.UtcNow - _lastTesterPresent > TimeSpan.FromSeconds(2))
         {
             _lastTesterPresent = DateTime.UtcNow;
             _ = SendTesterPresentAsync(channel);
@@ -451,14 +453,23 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             FlashPercent = 0;
             FlashStep = "Starting";
         });
+        var flasher = new UdsFlasher(uds);
         try
         {
-            await new UdsFlasher(uds).FlashAsync(image, options, progress, ct);
+            await flasher.FlashAsync(image, options, progress, ct);
         }
         catch (Exception ex)
         {
             _pendingUi.Enqueue(() => FlashStep = $"Stopped at: {lastStep}");
-            if (ex is OperationCanceledException) throw new OperationCanceledException("Flashing was stopped; the ECU may hold a part of the image.");
+            const string partial = "the ECU may hold a part of the image.";
+            if (ex is OperationCanceledException) throw new OperationCanceledException(flasher.MemoryChanged ? "Flashing was stopped; " + partial : "Flashing was stopped before anything was erased.");
+            if (flasher.MemoryChanged)
+            {
+                // Any failure once erasing began, not only a stop, can leave the ECU half programmed.
+                Result("Warning", "Flashing failed after erasing began: " + partial);
+                Log("!", "Flashing failed after erasing began: " + partial, true);
+            }
+
             throw;
         }
 

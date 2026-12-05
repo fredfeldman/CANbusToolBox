@@ -75,18 +75,24 @@ public sealed class VectorAdapter : IBusAdapter
         Check(VectorNative.OpenDriver(), "open the driver");
         try
         {
-            byte[] buffer = new byte[VectorNative.DriverConfigBufferSize];
-            fixed (byte* p = buffer)
-            {
-                Check(VectorNative.GetDriverConfig(p), "read the channel list");
-            }
-
-            return VectorNative.ParseDriverConfig(buffer);
+            return ReadChannelsWithDriverOpen();
         }
         finally
         {
             VectorNative.CloseDriver();
         }
+    }
+
+    /// <summary>Reads the channel list; the caller has the driver open.</summary>
+    internal static unsafe IReadOnlyList<VectorNative.ChannelConfig> ReadChannelsWithDriverOpen()
+    {
+        byte[] buffer = new byte[VectorNative.DriverConfigBufferSize];
+        fixed (byte* p = buffer)
+        {
+            Check(VectorNative.GetDriverConfig(p), "read the channel list");
+        }
+
+        return VectorNative.ParseDriverConfig(buffer);
     }
 
     internal static void Check(short status, string what)

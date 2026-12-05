@@ -50,8 +50,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private static readonly int[] AnyNominalBitrates = [10_000, 20_000, 33_333, 50_000, 83_333, 100_000, 125_000, 250_000, 500_000, 800_000, 1_000_000];
     private static readonly int[] AnyDataBitrates = [1_000_000, 2_000_000, 4_000_000, 5_000_000, 8_000_000];
 
-    /// <summary>Frames decoded into the signal history per UI tick at most.</summary>
-    private const int MaxHistoryFramesPerTick = 50_000;
+    /// <summary>Frames decoded into the signal history at a time; more slices follow while the tick has time left.</summary>
+    private const int HistorySliceFrames = 2_000;
+
+    /// <summary>Time a UI tick spends decoding into the signal history before leaving the rest for the next tick.</summary>
+    private const double MaxHistoryMsPerTick = 4;
 
     private static readonly Brush[] PlotColors =
     [
@@ -78,8 +81,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly List<CanFrame> _historyScratch = [];
     private readonly AppSettings _settings = AppSettings.Load();
     private readonly CanOpenViewModel _canOpen;
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
+    private volatile string[] _bridges;
     private long _historySequence;
     private int _nextPlotColor;
+    private bool _disposed;
+    private Task? _connecting;
+    private bool _readingLog;
+    private bool _rebuilding;
+    private int _rebuildGeneration;
 
     private IBusChannel? _channel;
     private BusConfig? _config;
@@ -100,7 +110,10 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public MainViewModel(IFileDialogs dialogs)
     {
         _dialogs = dialogs;
-        _network = new NetworkAdapter(() => _settings.NetworkBridges.Select(b => NetworkEndpoint.TryParse(b, out NetworkEndpoint? e, out _) ? e : null).OfType<NetworkEndpoint>().ToList());
+
+        // The adapter lists devices on a worker thread: it gets a copy of the list, never the list the UI edits.
+        _bridges = [.. _settings.NetworkBridges];
+        _network = new NetworkAdapter(() => _bridges.Select(b => NetworkEndpoint.TryParse(b, out NetworkEndpoint? e, out _) ? e : null).OfType<NetworkEndpoint>().ToList());
         _adapters =
         [
             new VirtualAdapter(), new SlcanAdapter(), new GsUsbAdapter(), new PcanAdapter(), new KvaserAdapter(), new VectorAdapter(),
@@ -121,6 +134,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Scripts = new ScriptsViewModel(() => _channel, _dbc, _dispatcher, text => StatusText = text);
         Diagnostics = new DiagnosticsViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
         _canOpen = new CanOpenViewModel(() => _channel, _dispatcher, text => StatusText = text, dialogs);
+
+        // No disconnecting in the middle of a flash or another diagnostic job.
+        Diagnostics.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(DiagnosticsViewModel.IsBusy)) DisconnectCommand.NotifyCanExecuteChanged();
+        };
     }
 
     /// <summary>The CANopen tab.</summary>
@@ -149,10 +168,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (!_settings.NetworkBridges.Contains(endpoint.Url, StringComparer.OrdinalIgnoreCase))
         {
             _settings.NetworkBridges.Add(endpoint.Url);
+            _bridges = [.. _settings.NetworkBridges];
             _settings.Save();
         }
 
-        await RefreshDevicesAsync();
+        await RefreshDeviceListAsync();
         SelectedDevice = Devices.FirstOrDefault(d => d.AdapterId == NetworkAdapter.AdapterId && d.DeviceId == endpoint.Url) ?? SelectedDevice;
         StatusText = $"Added {endpoint.DisplayName}. The bitrate is set on the Linux side; the one chosen here only feeds the bus-load figure.";
     }
@@ -164,8 +184,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         string url = SelectedDevice!.DeviceId;
         _settings.NetworkBridges.RemoveAll(b => string.Equals(b, url, StringComparison.OrdinalIgnoreCase));
+        _bridges = [.. _settings.NetworkBridges];
         _settings.Save();
-        await RefreshDevicesAsync();
+        await RefreshDeviceListAsync();
         StatusText = $"Removed {url} from the device list (a server still sending beacons shows up again).";
     }
 
@@ -254,12 +275,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditSettings))]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(SendCommand), nameof(ReplayCommand), nameof(OpenLogCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(SendCommand), nameof(ReplayCommand), nameof(OpenLogCommand), nameof(ForgetBridgeCommand))]
     public partial bool IsConnected { get; set; }
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(CanEditSettings))]
-    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(OpenLogCommand))]
+    [NotifyCanExecuteChangedFor(nameof(ConnectCommand), nameof(DisconnectCommand), nameof(OpenLogCommand), nameof(ForgetBridgeCommand))]
     public partial bool IsBusy { get; set; }
 
     public bool CanEditSettings => !IsConnected && !IsBusy;
@@ -309,7 +330,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     public async Task InitializeAsync()
     {
         Scripts.Initialize();
-        await RefreshDevicesAsync();
+        await RefreshDeviceListAsync();
         foreach (string path in _settings.DbcFiles.ToList())
         {
             if (File.Exists(path)) await LoadDbcAsync(path, remember: false);
@@ -341,8 +362,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             StatusText = $"Loaded {Path.GetFileName(path)}: {db.Messages.Count} messages"
                 + (db.Warnings.Count > 0 ? $"; {db.Warnings.Count} lines skipped, first: {db.Warnings[0]}" : string.Empty);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DbcParseException or FormatException)
+        catch (Exception ex)
         {
+            // Whatever the parser throws on a broken file (overflowing numbers, bad arguments …) is a file problem, not a crash.
             StatusText = $"Cannot load {Path.GetFileName(path)}: {ex.Message}";
         }
     }
@@ -370,7 +392,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         int messages = _dbc.Databases.Sum(d => d.Messages.Count);
         DbcText = _dbc.IsEmpty ? "No DBC" : $"{string.Join(", ", _dbc.Databases.Select(d => d.FileName))} ({messages} messages)";
         UnloadDbcCommand.NotifyCanExecuteChanged();
-        RebuildRows();
+        _ = RebuildRowsAsync();
         MessageRows.Clear();
         _messageRows.Clear();
         _statsVersion = -1;
@@ -400,30 +422,41 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     }
 
     [RelayCommand]
-    private async Task RefreshDevicesAsync()
+    private Task RefreshDevicesAsync() => RefreshDeviceListAsync();
+
+    /// <summary>Lists the devices again. One listing at a time: a second request waits for the first and then runs.</summary>
+    private async Task RefreshDeviceListAsync()
     {
-        string? previous = SelectedDevice is { } d ? $"{d.AdapterId}/{d.DeviceId}" : null;
-        Devices.Clear();
-        foreach (IBusAdapter adapter in _adapters.Where(a => a.IsAvailable))
+        await _refreshGate.WaitAsync();
+        try
         {
-            try
+            if (_disposed) return;
+            string? previous = SelectedDevice is { } d ? $"{d.AdapterId}/{d.DeviceId}" : null;
+            var found = new List<DeviceInfo>();
+            foreach (IBusAdapter adapter in _adapters.Where(a => a.IsAvailable))
             {
-                // Off the UI thread: WMI, SetupAPI and vendor drivers can take a moment to answer.
-                foreach (DeviceInfo device in await Task.Run(() => adapter.EnumerateAsync().AsTask()))
+                try
                 {
-                    Devices.Add(device);
+                    // Off the UI thread: WMI, SetupAPI and vendor drivers can take a moment to answer.
+                    found.AddRange(await Task.Run(() => adapter.EnumerateAsync().AsTask()));
+                }
+                catch (Exception ex)
+                {
+                    StatusText = $"{adapter.DisplayName}: {ex.Message}";
                 }
             }
-            catch (Exception ex)
-            {
-                StatusText = $"{adapter.DisplayName}: {ex.Message}";
-            }
-        }
 
-        SelectedDevice = Devices.FirstOrDefault(d => $"{d.AdapterId}/{d.DeviceId}" == previous) ?? Devices.FirstOrDefault();
-        if (_network.BeaconProblem is { } beacon) StatusText = beacon;
-        string[] missing = _adapters.Where(a => !a.IsAvailable).Select(a => a.DisplayName).ToArray();
-        AdapterNote = missing.Length == 0 ? string.Empty : $"No driver for: {string.Join(", ", missing)}";
+            Devices.Clear();
+            foreach (DeviceInfo device in found) Devices.Add(device);
+            SelectedDevice = Devices.FirstOrDefault(d => $"{d.AdapterId}/{d.DeviceId}" == previous) ?? Devices.FirstOrDefault();
+            if (_network.BeaconProblem is { } beacon) StatusText = beacon;
+            string[] missing = _adapters.Where(a => !a.IsAvailable).Select(a => a.DisplayName).ToArray();
+            AdapterNote = missing.Length == 0 ? string.Empty : $"No driver for: {string.Join(", ", missing)}";
+        }
+        finally
+        {
+            _refreshGate.Release();
+        }
     }
 
     /// <summary>Which vendor drivers are missing, so their devices cannot be listed.</summary>
@@ -477,9 +510,18 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         IsBusy = true;
         StatusText = $"Connecting to {device.DisplayName}…";
+        var connecting = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _connecting = connecting.Task;
         try
         {
             IBusChannel channel = await adapter.OpenAsync(device, config);
+            if (_disposed)
+            {
+                // The window closed while the device was opening: close it again rather than leave it open.
+                await DisposeQuietlyAsync(channel);
+                return;
+            }
+
             if (_traceFromFile) ClearAll(); // a loaded log has its own time base; live frames would not line up with it
             _channel = channel;
             _config = config;
@@ -504,10 +546,25 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         finally
         {
             IsBusy = false;
+            _connecting = null;
+            connecting.TrySetResult();
         }
     }
 
-    private bool CanDisconnect() => IsConnected && !IsBusy;
+    private static async Task DisposeQuietlyAsync(IBusChannel channel)
+    {
+        try
+        {
+            await channel.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Closing a device opened during shutdown", ex);
+        }
+    }
+
+    // Not while a diagnostic job (a flash, say) is using the bus.
+    private bool CanDisconnect() => IsConnected && !IsBusy && !Diagnostics.IsBusy;
 
     [RelayCommand(CanExecute = nameof(CanDisconnect))]
     private async Task DisconnectAsync()
@@ -574,7 +631,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         FilterError = string.Empty;
         if (filter.Text == _filter.Text) return;
         _filter = filter;
-        RebuildRows();
+        _ = RebuildRowsAsync();
         MessageRows.Clear();
         _messageRows.Clear();
         _statsVersion = -1;
@@ -628,9 +685,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         IsBusy = true;
         StatusText = $"Reading {path}…";
+
+        // Before the reader starts: the UI tick must not show half-read frames against the old time base.
+        ClearAll();
+        _readingLog = true;
+        _traceFromFile = true;
+        _timeBaseNs = 0;
         try
         {
-            ClearAll();
             (long count, DateTimeOffset? start) = await Task.Run(() =>
             {
                 using ILogReader reader = LogFormats.OpenReader(path);
@@ -646,12 +708,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 return (n, reader.StartTime);
             });
 
-            _traceFromFile = true;
-            _timeBaseNs = 0;
-            RebuildRows();
+            _readingLog = false;
+            _rateWindowStartCount = _trace.TotalCount;
+            TimeBaseNs = _timeBaseNs;
+            Task rebuilt = RebuildRowsAsync();
             _statsVersion = -1;
             RefreshMessageRows();
-            StatusText = $"{Path.GetFileName(path)}: {count:N0} frames ({LogFormats.ForPath(path).Name})"
+            RefreshSignalRows();
+            await rebuilt;
+            StatusText =$"{Path.GetFileName(path)}: {count:N0} frames ({LogFormats.ForPath(path).Name})"
                 + (start is { } s ? $", recorded {s.LocalDateTime:G}" : string.Empty)
                 + (count > _trace.Capacity ? $"; the trace shows the last {_trace.Capacity:N0}" : string.Empty);
         }
@@ -661,6 +726,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
         finally
         {
+            if (_readingLog)
+            {
+                // Show what was read before the error.
+                _readingLog = false;
+                _ = RebuildRowsAsync();
+                _statsVersion = -1;
+            }
+
             IsBusy = false;
         }
     }
@@ -719,24 +792,63 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Shuts everything down: the recording is finished first (so the file is complete), then the bus is closed.
+    /// Each step runs even when an earlier one failed.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
+        if (_disposed) return;
+        _disposed = true;
         _timer.Stop();
         _filterDelay.Stop();
-        Transmit.Shutdown();
-        Scripts.Shutdown();
-        Diagnostics.Shutdown();
-        _canOpen.Shutdown();
-        await CloseChannelAsync();
+        Step("transmit list", Transmit.Shutdown);
+        Step("scripts", Scripts.Shutdown);
+        Step("diagnostics", Diagnostics.Shutdown);
+        Step("CANopen", _canOpen.Shutdown);
         if (_recorder is { } recorder)
         {
             _recorder = null;
-            _dispatcher.RemoveSink(recorder);
-            await recorder.DisposeAsync();
+            await StepAsync("recording", async () =>
+            {
+                _dispatcher.RemoveSink(recorder);
+                await recorder.DisposeAsync();
+            });
         }
 
-        await _dispatcher.DisposeAsync();
-        _network.Dispose();
+        if (_connecting is { } connecting)
+        {
+            // A device still opening: let ConnectAsync finish and close it.
+            await StepAsync("connecting", () => connecting.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+
+        await StepAsync("closing the device", CloseChannelAsync);
+        await StepAsync("frame dispatcher", () => _dispatcher.DisposeAsync().AsTask());
+        Step("network adapter", _network.Dispose);
+    }
+
+    private static void Step(string what, Action action)
+    {
+        try
+        {
+            action();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write($"Shutting down ({what})", ex);
+        }
+    }
+
+    private static async Task StepAsync(string what, Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write($"Shutting down ({what})", ex);
+        }
     }
 
     private async Task CloseChannelAsync()
@@ -765,34 +877,58 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _rateWindowStartCount = _trace.TotalCount;
         _statsVersion = -1;
         _traceFromFile = false;
+        _rebuildGeneration++; // a rebuild still running would bring back the old rows
+        _rebuilding = false;
         Rows.Clear();
         MessageRows.Clear();
         _messageRows.Clear();
     }
 
-    /// <summary>Fills the trace grid again from the buffer, through the current filter.</summary>
-    private void RebuildRows()
+    /// <summary>
+    /// Fills the trace grid again from the buffer, through the current filter. The rows are made on a worker
+    /// thread and swapped in at once; until then the UI tick adds no rows. A newer rebuild or a Clear wins.
+    /// </summary>
+    private async Task RebuildRowsAsync()
     {
-        var all = new List<CanFrame>();
-        _trace.CopySince(0, all, out _readSequence, out _);
+        int generation = ++_rebuildGeneration;
+        _rebuilding = true;
         long timeBase = _timeBaseNs;
         FrameFilter filter = _filter;
-        List<TraceRow> rows = all.Where(filter.Matches).TakeLast(MaxRows).Select(f => new TraceRow(f, timeBase, _dbc.Find(f))).ToList();
-        Rows.Clear();
-        Rows.AddRange(rows);
-        RowsAppended?.Invoke(this, EventArgs.Empty);
+        DbcSet dbc = _dbc;
+        try
+        {
+            (List<TraceRow> rows, long next) = await Task.Run(() =>
+            {
+                var all = new List<CanFrame>();
+                _trace.CopySince(0, all, out long nextSequence, out _);
+                IEnumerable<CanFrame> matching = filter.IsEmpty ? all : all.Where(filter.Matches);
+                return (matching.TakeLast(MaxRows).Select(f => new TraceRow(f, timeBase, dbc.Find(f))).ToList(), nextSequence);
+            });
+            if (generation != _rebuildGeneration) return;
+            _readSequence = next;
+            Rows.ReplaceAll(rows);
+            RowsAppended?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception ex)
+        {
+            if (generation == _rebuildGeneration) StatusText = $"Could not fill the trace: {ex.Message}";
+        }
+        finally
+        {
+            if (generation == _rebuildGeneration) _rebuilding = false;
+        }
     }
 
     private void OnTick()
     {
         long now = HostClock.NowNs;
-        FeedHistory();
+        if (!_readingLog) FeedHistory();
         Scripts.Refresh();
         Diagnostics.Refresh();
         _canOpen.Refresh();
-        if (!Paused)
+        if (!Paused && !_readingLog)
         {
-            AppendNewRows();
+            if (!_rebuilding) AppendNewRows();
             if (now - _lastStatsRefreshNs >= 250_000_000)
             {
                 _lastStatsRefreshNs = now;
@@ -830,6 +966,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void AppendNewRows()
     {
+        if (_trace.TotalCount - _readSequence > MaxRows)
+        {
+            // Far behind, such as after a long pause: catching up in slices would only add rows to trim again.
+            _ = RebuildRowsAsync();
+            return;
+        }
+
         _scratch.Clear();
         _trace.CopySince(_readSequence, _scratch, out _readSequence, out _, MaxRowsPerTick);
         if (_scratch.Count == 0) return;
@@ -888,9 +1031,16 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             return;
         }
 
-        _historyScratch.Clear();
-        _trace.CopySince(_historySequence, _historyScratch, out _historySequence, out _, MaxHistoryFramesPerTick);
-        foreach (CanFrame frame in _historyScratch) _history.OnFrame(frame);
+        // In slices while the tick has time left: after loading a DBC the whole trace is decoded, over several ticks.
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        do
+        {
+            _historyScratch.Clear();
+            _trace.CopySince(_historySequence, _historyScratch, out _historySequence, out _, HistorySliceFrames);
+            foreach (CanFrame frame in _historyScratch) _history.OnFrame(frame);
+        }
+        while (_historyScratch.Count == HistorySliceFrames
+            && System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds < MaxHistoryMsPerTick);
     }
 
     private void RefreshSignalRows()

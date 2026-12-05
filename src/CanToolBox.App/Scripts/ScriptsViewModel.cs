@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using System.Text.RegularExpressions;
+using CanToolBox.App.Trace;
 using CanToolBox.Core;
 using CanToolBox.Dbc;
 using CanToolBox.Scripting;
@@ -47,12 +48,19 @@ public sealed record ConsoleLine(string Time, string Script, string Text, Script
 public sealed partial class ScriptsViewModel : ObservableObject, IScriptHost
 {
     private const int MaxConsoleLines = 5_000;
+
+    /// <summary>Output lines waiting for the screen; past this, a chatty script's further lines are dropped and counted.</summary>
+    public const int MaxPendingLines = 20_000;
+
+    private const int MaxLinesPerTick = 2_000;
     private const string ConsoleName = "console";
 
     private readonly Func<IBusChannel?> _channel;
     private readonly FrameDispatcher _dispatcher;
     private readonly Action<string> _report;
     private readonly ConcurrentQueue<ScriptOutput> _pending = new();
+    private int _pendingCount;
+    private int _droppedLines;
     private readonly List<string> _history = [];
     private ScriptLibrary? _library;
     private ScriptRunner? _console;
@@ -77,7 +85,10 @@ public sealed partial class ScriptsViewModel : ObservableObject, IScriptHost
 
     public ObservableCollection<ScriptItem> Scripts { get; } = [];
 
-    public ObservableCollection<ConsoleLine> ConsoleLines { get; } = [];
+    public RangeObservableCollection<ConsoleLine> ConsoleLines { get; } = [];
+
+    /// <summary>Output lines not yet moved onto the screen.</summary>
+    public int PendingLines => Volatile.Read(ref _pendingCount);
 
     public string LibraryFolder => _library?.Folder ?? string.Empty;
 
@@ -105,39 +116,72 @@ public sealed partial class ScriptsViewModel : ObservableObject, IScriptHost
     /// <summary>Opens the library folder, adding the examples the first time; then warms up the compiler.</summary>
     public void Initialize(string? folder = null)
     {
+        IReadOnlyList<string> names;
         try
         {
-            _library = new ScriptLibrary(folder ?? ScriptLibrary.DefaultFolder);
-            _library.AddExamplesOnce();
+            var library = new ScriptLibrary(folder ?? ScriptLibrary.DefaultFolder);
+            library.AddExamplesOnce();
+            names = library.List();
+            _library = library;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Write(new ScriptOutput(string.Empty, ScriptOutputKind.Error, $"Cannot open the script folder: {ex.Message}", DateTime.Now));
             return;
         }
 
-        foreach (string name in _library.List()) Scripts.Add(new ScriptItem(name));
+        foreach (string name in names) Scripts.Add(new ScriptItem(name));
         OnPropertyChanged(nameof(LibraryFolder));
         SelectedScript = Scripts.FirstOrDefault();
         _ = ScriptRunner.WarmUpAsync();
     }
 
-    public void Write(ScriptOutput output) => _pending.Enqueue(output);
+    /// <summary>Queues a console line; called from any thread. Past <see cref="MaxPendingLines"/> waiting, lines are dropped and counted.</summary>
+    public void Write(ScriptOutput output)
+    {
+        if (Interlocked.Increment(ref _pendingCount) > MaxPendingLines)
+        {
+            Interlocked.Decrement(ref _pendingCount);
+            Interlocked.Increment(ref _droppedLines);
+            return;
+        }
+
+        _pending.Enqueue(output);
+    }
+
+    /// <summary>Forgets output that has not reached the screen yet, such as after Stop on a script that printed in a loop.</summary>
+    private void DropBacklog()
+    {
+        int dropped = 0;
+        while (_pending.TryDequeue(out _))
+        {
+            Interlocked.Decrement(ref _pendingCount);
+            dropped++;
+        }
+
+        dropped += Interlocked.Exchange(ref _droppedLines, 0);
+        if (dropped > 0) Write(new ScriptOutput(string.Empty, ScriptOutputKind.Info, $"… {dropped:N0} lines of output not shown", DateTime.Now));
+    }
 
     /// <summary>Moves console output and script states onto the screen; call from the UI timer.</summary>
     public void Refresh()
     {
-        int added = 0;
-        while (_pending.TryDequeue(out ScriptOutput? o))
+        var lines = new List<ConsoleLine>();
+        while (lines.Count < MaxLinesPerTick && _pending.TryDequeue(out ScriptOutput? o)) // a chatty script must not freeze the window
         {
-            ConsoleLines.Add(new ConsoleLine(o.Time.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture), o.Script, o.Text, o.Kind));
-            if (++added > 2_000) break; // a chatty script must not freeze the window
+            Interlocked.Decrement(ref _pendingCount);
+            lines.Add(new ConsoleLine(o.Time.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture), o.Script, o.Text, o.Kind));
         }
 
-        if (ConsoleLines.Count > MaxConsoleLines)
+        int dropped = Interlocked.Exchange(ref _droppedLines, 0);
+        if (dropped > 0)
         {
-            for (int i = ConsoleLines.Count - MaxConsoleLines; i > 0; i--) ConsoleLines.RemoveAt(0);
+            lines.Add(new ConsoleLine(DateTime.Now.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture), string.Empty,
+                $"… {dropped:N0} lines dropped: output came faster than the console can show it", ScriptOutputKind.Error));
         }
+
+        int added = lines.Count;
+        ConsoleLines.AppendTrimmed(lines, MaxConsoleLines, MaxConsoleLines - (MaxConsoleLines / 10));
 
         foreach (ScriptItem item in Scripts)
         {
@@ -192,8 +236,18 @@ public sealed partial class ScriptsViewModel : ObservableObject, IScriptHost
     private void New()
     {
         if (_library is null) return;
-        string name = _library.FreeName();
-        _library.Save(name, "// Print, Send, OnFrame, OnMessage, Every, After, await Delay, Signal, Message, Stop\n");
+        string name;
+        try
+        {
+            name = _library.FreeName();
+            _library.Save(name, "// Print, Send, OnFrame, OnMessage, Every, After, await Delay, Signal, Message, Stop\n");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _report($"Cannot create a script: {ex.Message}");
+            return;
+        }
+
         var item = new ScriptItem(name);
         Insert(item);
         SelectedScript = item;
@@ -266,24 +320,43 @@ public sealed partial class ScriptsViewModel : ObservableObject, IScriptHost
 
     private bool CanRun() => SelectedScript is { IsRunning: false };
 
+    // Not an async command: the button must not stay busy for as long as the script's code runs
+    // (a script that never awaits would otherwise leave Run disabled until the app restarts).
     [RelayCommand(CanExecute = nameof(CanRun))]
-    private async Task RunAsync()
+    private void Run()
     {
         if (SelectedScript is not { } item) return;
         SaveTo(item.Name);
-        await StartAsync(item, EditorText);
+        _ = ObserveStartAsync(item, EditorText);
+    }
+
+    private async Task ObserveStartAsync(ScriptItem item, string code)
+    {
+        try
+        {
+            await StartAsync(item, code);
+        }
+        catch (Exception ex)
+        {
+            Write(new ScriptOutput(item.Name + ScriptLibrary.Extension, ScriptOutputKind.Error, $"Could not start: {ex.Message}", DateTime.Now));
+        }
     }
 
     private bool CanStop() => SelectedScript is { IsRunning: true };
 
     [RelayCommand(CanExecute = nameof(CanStop))]
-    private void Stop() => SelectedScript?.Runner?.Stop();
+    private void Stop()
+    {
+        DropBacklog();
+        SelectedScript?.Runner?.Stop();
+    }
 
     private bool AnyRunning() => Scripts.Any(s => s.IsRunning);
 
     [RelayCommand(CanExecute = nameof(AnyRunning))]
     private void StopAll()
     {
+        DropBacklog();
         foreach (ScriptItem s in Scripts) s.Runner?.Stop();
     }
 
@@ -293,6 +366,7 @@ public sealed partial class ScriptsViewModel : ObservableObject, IScriptHost
     [RelayCommand]
     private void ResetConsole()
     {
+        DropBacklog();
         if (_console is { } old)
         {
             _dispatcher.RemoveSink(old);

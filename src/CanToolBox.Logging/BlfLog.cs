@@ -14,6 +14,9 @@ internal static class Blf
     public const int ContainerHeaderSize = 16;
     public const int MaxContainerSize = 128 * 1024;
 
+    /// <summary>Largest object (or inflated container) the reader accepts; anything bigger is taken as corruption.</summary>
+    public const int MaxObjectSize = 16 << 20;
+
     public const uint CanMessage = 1;
     public const uint LogContainer = 10;
     public const uint CanErrorExt = 73;
@@ -73,7 +76,8 @@ internal static class Blf
 /// Writes Vector BLF: zlib-compressed containers of up to 128 KiB, CAN_MESSAGE objects for classic frames,
 /// CAN_FD_MESSAGE objects for CAN FD, CAN_ERROR_EXT for error frames, nanosecond timestamps relative to the
 /// start time in the file header. CAN XL frames are left out. The stream must be seekable (the header is
-/// completed on close).
+/// completed on close). A valid header is written straight away and pending objects go to the file about once
+/// a second, so a recording cut short by a crash is still readable up to its last second.
 /// </summary>
 public sealed class BlfLogWriter : ILogWriter
 {
@@ -83,6 +87,7 @@ public sealed class BlfLogWriter : ILogWriter
     private long _uncompressedSize = Blf.FileHeaderSize;
     private long _objectCount;
     private long _lastOffsetNs;
+    private long _lastFlushMs = Environment.TickCount64;
     private bool _disposed;
 
     public BlfLogWriter(Stream stream, LogWriterOptions options)
@@ -90,12 +95,25 @@ public sealed class BlfLogWriter : ILogWriter
         if (!stream.CanSeek) throw new ArgumentException("BLF needs a seekable stream.", nameof(stream));
         _stream = stream;
         _options = options;
-        _stream.Write(new byte[Blf.FileHeaderSize]); // placeholder, completed on close
+        WriteHeader(fileSize: 0, objectCount: 0); // provisional: size and count unknown; completed on close
+        _stream.Flush();
     }
 
     public long Written { get; private set; }
 
     public long Skipped { get; private set; }
+
+    /// <summary>How long objects may wait in memory before they are written as a container.</summary>
+    internal TimeSpan FlushInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Writes the objects waiting in memory to the file as a container.</summary>
+    public void Flush()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        while (_pending.Length > 0) FlushContainer();
+        _stream.Flush();
+        _lastFlushMs = Environment.TickCount64;
+    }
 
     public void Write(CanFrame frame)
     {
@@ -149,15 +167,30 @@ public sealed class BlfLogWriter : ILogWriter
         }
 
         Written++;
+        if (_pending.Length > 0 && Environment.TickCount64 - _lastFlushMs >= (long)FlushInterval.TotalMilliseconds) Flush();
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        while (_pending.Length > 0) FlushContainer();
-        long fileSize = _stream.Position;
+        try
+        {
+            while (_pending.Length > 0) FlushContainer();
+            long fileSize = _stream.Position;
+            WriteHeader(fileSize, _objectCount);
+            _stream.Flush();
+        }
+        finally
+        {
+            _stream.Dispose();
+            _pending.Dispose();
+        }
+    }
 
+    /// <summary>Writes the file header at the start of the stream and returns to where the stream was.</summary>
+    private void WriteHeader(long fileSize, long objectCount)
+    {
         Span<byte> header = stackalloc byte[Blf.FileHeaderSize];
         header.Clear();
         Blf.FileSignature.CopyTo(header);
@@ -165,16 +198,15 @@ public sealed class BlfLogWriter : ILogWriter
         header[8] = 5;                                  // application ID, as python-can writes
         header[12] = 2; header[13] = 6; header[14] = 8; header[15] = 1; // binlog version 2.6.8.1
         BinaryPrimitives.WriteUInt64LittleEndian(header[16..], (ulong)fileSize);
-        BinaryPrimitives.WriteUInt64LittleEndian(header[24..], (ulong)_uncompressedSize);
-        BinaryPrimitives.WriteUInt32LittleEndian(header[32..], (uint)_objectCount);
+        BinaryPrimitives.WriteUInt64LittleEndian(header[24..], fileSize == 0 ? 0 : (ulong)_uncompressedSize);
+        BinaryPrimitives.WriteUInt32LittleEndian(header[32..], (uint)objectCount);
         Blf.WriteSystemTime(header[40..], _options.StartTime);
         Blf.WriteSystemTime(header[56..], _options.StartTime.AddTicks(_lastOffsetNs / 100));
 
+        long end = Math.Max(_stream.Position, Blf.FileHeaderSize);
         _stream.Position = 0;
         _stream.Write(header);
-        _stream.Flush();
-        _stream.Dispose();
-        _pending.Dispose();
+        _stream.Position = end;
     }
 
     private void AddObject(uint type, long timestampNs, ReadOnlySpan<byte> body)
@@ -242,75 +274,103 @@ public sealed class BlfLogWriter : ILogWriter
 /// </summary>
 public sealed class BlfLogReader : ILogReader
 {
+    private const int FixedHeaderPart = 72;
+    private const int MaxFileHeaderSize = 1 << 20;
+
     private readonly Stream _stream;
 
+    /// <exception cref="InvalidDataException">The stream does not start with a BLF file header.</exception>
     public BlfLogReader(Stream stream)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         _stream = stream;
-        Span<byte> header = stackalloc byte[72];
-        _stream.ReadExactly(header);
-        if (!header[..4].SequenceEqual(Blf.FileSignature)) throw new InvalidDataException("Not a BLF file (no LOGG signature).");
-        HeaderSize = (int)BinaryPrimitives.ReadUInt32LittleEndian(header[4..]);
-        ObjectCount = BinaryPrimitives.ReadUInt32LittleEndian(header[32..]);
-        StartTime = Blf.ReadSystemTime(header[40..]);
-        if (HeaderSize > 72) _stream.Seek(HeaderSize - 72, SeekOrigin.Current);
+        byte[] header = new byte[FixedHeaderPart];
+        if (ReadFully(header, 0, header.Length) < header.Length) throw new InvalidDataException("Not a BLF file (too short).");
+        if (!header.AsSpan(0, 4).SequenceEqual(Blf.FileSignature)) throw new InvalidDataException("Not a BLF file (no LOGG signature).");
+        uint headerSize = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(4));
+        if (headerSize > MaxFileHeaderSize) throw new InvalidDataException($"Not a BLF file (header size {headerSize}).");
+        HeaderSize = (int)headerSize;
+        ObjectCount = BinaryPrimitives.ReadUInt32LittleEndian(header.AsSpan(32));
+        StartTime = Blf.ReadSystemTime(header.AsSpan(40));
+        if (HeaderSize > FixedHeaderPart) Skip(HeaderSize - FixedHeaderPart);
     }
 
     public DateTimeOffset? StartTime { get; }
 
-    /// <summary>The object count the header claims (not checked).</summary>
+    /// <summary>
+    /// The object count the header claims (not checked). Zero when the writer did not close the file;
+    /// the objects are then read to the end of the file.
+    /// </summary>
     public long ObjectCount { get; }
 
     private int HeaderSize { get; }
 
     public IEnumerable<CanFrame> ReadFrames()
     {
-        byte[] tail = [];
+        var carry = new Carry();
         byte[] baseHeader = new byte[Blf.ObjectHeaderBaseSize];
         while (TryReadTopLevel(baseHeader, out uint type, out byte[] body))
         {
             if (type != Blf.LogContainer) continue;
             byte[]? data = Unpack(body);
-            if (data is null) continue;
-
-            byte[] buffer = tail.Length == 0 ? data : [.. tail, .. data];
-            int consumed = 0;
-            foreach ((CanFrame? frame, int next) in ParseObjects(buffer))
+            if (data is null)
             {
-                consumed = next;
-                if (frame is not null) yield return frame;
+                // A damaged container: the object it ended in is lost; the next container resynchronises.
+                carry.Clear();
+                continue;
             }
 
-            tail = buffer[consumed..];
+            carry.Append(data);
+            foreach (CanFrame frame in ParseObjects(carry)) yield return frame;
         }
     }
 
     public void Dispose() => _stream.Dispose();
 
+    /// <summary>
+    /// Reads the next top-level object. Damaged objects are skipped by searching on for the next LOBJ;
+    /// false at the end of the file, including one that ends inside an object (a recording cut short).
+    /// </summary>
     private bool TryReadTopLevel(byte[] baseHeader, out uint type, out byte[] body)
     {
         type = 0;
         body = [];
-        // Find the next LOBJ; top-level objects are padded to 4 bytes.
-        int got = ReadFully(baseHeader, 0, 4);
-        if (got < 4) return false;
-        for (int skipped = 0; !baseHeader.AsSpan(0, 4).SequenceEqual(Blf.ObjectSignature); skipped++)
+        while (true)
         {
-            if (skipped > 8) return false; // lost sync; stop rather than read garbage
+            if (!SeekSignature(baseHeader)) return false;
+            if (ReadFully(baseHeader, 4, 12) < 12) return false;
+            int headerSize = BinaryPrimitives.ReadUInt16LittleEndian(baseHeader.AsSpan(4));
+            uint objSize = BinaryPrimitives.ReadUInt32LittleEndian(baseHeader.AsSpan(8));
+            type = BinaryPrimitives.ReadUInt32LittleEndian(baseHeader.AsSpan(12));
+            if (objSize < Blf.ObjectHeaderBaseSize || objSize > Blf.MaxObjectSize || headerSize > objSize)
+            {
+                // Not a real object: look for the next signature right after this one.
+                if (_stream.CanSeek) _stream.Seek(-12, SeekOrigin.Current);
+                continue;
+            }
+
+            body = new byte[objSize - Blf.ObjectHeaderBaseSize];
+            return ReadFully(body, 0, body.Length) == body.Length;
+        }
+    }
+
+    /// <summary>Reads on until the last four bytes read are LOBJ (top-level objects are normally padded to 4 bytes).</summary>
+    private bool SeekSignature(byte[] baseHeader)
+    {
+        if (ReadFully(baseHeader, 0, 4) < 4) return false;
+        while (!baseHeader.AsSpan(0, 4).SequenceEqual(Blf.ObjectSignature))
+        {
             Buffer.BlockCopy(baseHeader, 1, baseHeader, 0, 3);
             if (ReadFully(baseHeader, 3, 1) < 1) return false;
         }
 
-        if (ReadFully(baseHeader, 4, 12) < 12) return false;
-        uint objSize = BinaryPrimitives.ReadUInt32LittleEndian(baseHeader.AsSpan(8));
-        type = BinaryPrimitives.ReadUInt32LittleEndian(baseHeader.AsSpan(12));
-        if (objSize < Blf.ObjectHeaderBaseSize) return false;
-        body = new byte[objSize - Blf.ObjectHeaderBaseSize];
-        if (ReadFully(body, 0, body.Length) < body.Length) return false;
         return true;
     }
 
-    /// <summary>Returns the container's uncompressed objects. The body starts with the V1 header part.</summary>
+    /// <summary>
+    /// Returns the container's uncompressed objects, or null when the container is damaged or uses an unknown
+    /// compression. The body starts with the V1 header part.
+    /// </summary>
     private static byte[]? Unpack(byte[] body)
     {
         int at = Blf.ObjectHeaderV1Size;
@@ -319,14 +379,23 @@ public sealed class BlfLogReader : ILogReader
         uint size = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(at + 8));
         int dataStart = at + Blf.ContainerHeaderSize;
         if (method == Blf.NoCompression) return body[dataStart..];
-        if (method != Blf.ZlibDeflate) return null;
+        if (method != Blf.ZlibDeflate || size > Blf.MaxObjectSize) return null;
 
         try
         {
             using var input = new MemoryStream(body, dataStart, body.Length - dataStart);
             using var z = new ZLibStream(input, CompressionMode.Decompress);
-            using var output = new MemoryStream((int)Math.Min(size, 16u << 20));
-            z.CopyTo(output);
+            // Never more than the container says (or the cap, when it does not say).
+            int limit = size == 0 ? Blf.MaxObjectSize : (int)size;
+            using var output = new MemoryStream(Math.Min(limit, Blf.MaxContainerSize));
+            byte[] chunk = new byte[16 * 1024];
+            while (output.Length < limit)
+            {
+                int n = z.Read(chunk, 0, (int)Math.Min(chunk.Length, limit - output.Length));
+                if (n == 0) break;
+                output.Write(chunk, 0, n);
+            }
+
             return output.ToArray();
         }
         catch (InvalidDataException)
@@ -335,22 +404,48 @@ public sealed class BlfLogReader : ILogReader
         }
     }
 
-    /// <summary>Walks the objects in <paramref name="buf"/>; each result says where parsing may resume.</summary>
-    private IEnumerable<(CanFrame? Frame, int Next)> ParseObjects(byte[] buf)
+    /// <summary>
+    /// Decodes the complete objects in <paramref name="carry"/> and keeps the bytes of an object that continues
+    /// in the next container. A damaged object is skipped by searching for the next LOBJ.
+    /// </summary>
+    private static IEnumerable<CanFrame> ParseObjects(Carry carry)
     {
+        byte[] buf = carry.Buffer;
+        int length = carry.Length;
         int pos = 0;
         while (true)
         {
-            // Inner objects are normally padded to 4 bytes, but some writers differ: look for LOBJ nearby.
-            int start = FindSignature(buf, pos, 8);
-            if (start < 0) yield break;
-            if (start + Blf.ObjectHeaderBaseSize > buf.Length) yield break;
+            // Inner objects are normally padded to 4 bytes, but some writers differ: take the next LOBJ.
+            int found = buf.AsSpan(pos, length - pos).IndexOf(Blf.ObjectSignature);
+            if (found < 0)
+            {
+                pos = Math.Max(pos, length - 3); // keep what may be the start of a signature
+                break;
+            }
+
+            int start = pos + found;
+            if (length - start < Blf.ObjectHeaderBaseSize)
+            {
+                pos = start;
+                break;
+            }
+
             int headerSize = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(start + 4));
             int headerVersion = BinaryPrimitives.ReadUInt16LittleEndian(buf.AsSpan(start + 6));
-            int objSize = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(start + 8));
+            uint rawSize = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(start + 8));
             uint type = BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(start + 12));
-            if (objSize < Blf.ObjectHeaderBaseSize) yield break;
-            if (start + objSize > buf.Length) yield break; // continues in the next container
+            if (rawSize < Blf.ObjectHeaderBaseSize || rawSize > Blf.MaxObjectSize || headerSize > rawSize)
+            {
+                pos = start + 4; // not a real object
+                continue;
+            }
+
+            int objSize = (int)rawSize;
+            if ((long)start + objSize > length)
+            {
+                pos = start; // continues in the next container
+                break;
+            }
 
             CanFrame? frame = null;
             if (headerVersion is 1 or 2 && headerSize >= Blf.ObjectHeaderBaseSize + (headerVersion == 1 ? Blf.ObjectHeaderV1Size : Blf.ObjectHeaderV2Size))
@@ -365,19 +460,10 @@ public sealed class BlfLogReader : ILogReader
             }
 
             pos = start + objSize;
-            yield return (frame, pos);
-        }
-    }
-
-    private static int FindSignature(byte[] buf, int from, int window)
-    {
-        int last = Math.Min(buf.Length - 4, from + window);
-        for (int i = from; i <= last; i++)
-        {
-            if (buf.AsSpan(i, 4).SequenceEqual(Blf.ObjectSignature)) return i;
+            if (frame is not null) yield return frame;
         }
 
-        return -1;
+        carry.Consume(pos);
     }
 
     private static CanFrame? Decode(uint type, ReadOnlySpan<byte> b, int objSize, int headerSize)
@@ -494,5 +580,49 @@ public sealed class BlfLogReader : ILogReader
         }
 
         return total;
+    }
+
+    private void Skip(int count)
+    {
+        if (_stream.CanSeek)
+        {
+            _stream.Seek(count, SeekOrigin.Current);
+            return;
+        }
+
+        byte[] scratch = new byte[Math.Min(count, 4096)];
+        while (count > 0)
+        {
+            int n = _stream.Read(scratch, 0, Math.Min(count, scratch.Length));
+            if (n == 0) break;
+            count -= n;
+        }
+    }
+
+    /// <summary>Uncompressed bytes waiting to be parsed: the current container plus an object begun in the one before.</summary>
+    private sealed class Carry
+    {
+        private byte[] _buffer = new byte[Blf.MaxContainerSize * 2];
+
+        public byte[] Buffer => _buffer;
+
+        public int Length { get; private set; }
+
+        public void Append(ReadOnlySpan<byte> data)
+        {
+            if (Length + data.Length > _buffer.Length) Array.Resize(ref _buffer, Math.Max(_buffer.Length * 2, Length + data.Length));
+            data.CopyTo(_buffer.AsSpan(Length));
+            Length += data.Length;
+        }
+
+        /// <summary>Drops the first <paramref name="count"/> bytes.</summary>
+        public void Consume(int count)
+        {
+            if (count <= 0) return;
+            _buffer.AsSpan(count, Length - count).CopyTo(_buffer);
+            Length -= count;
+        }
+
+        public void Clear() => Length = 0;
     }
 }

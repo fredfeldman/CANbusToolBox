@@ -46,18 +46,25 @@ public sealed class PcanAdapter : IBusAdapter
     private static unsafe IReadOnlyList<DeviceInfo> Enumerate()
     {
         var devices = new List<DeviceInfo>();
-        if (PcanNative.GetUInt32(PcanNative.NoneBus, PcanNative.ParamAttachedChannelsCount, out uint count) == PcanNative.Ok)
+
+        // A device plugged in between asking for the count and reading the list makes the buffer too small:
+        // leave room for a few more, and ask once more if it still does not fit.
+        const int spare = 4;
+        for (int attempt = 0; attempt < 2; attempt++)
         {
+            if (PcanNative.GetUInt32(PcanNative.NoneBus, PcanNative.ParamAttachedChannelsCount, out uint count) != PcanNative.Ok) break;
             if (count == 0) return devices;
-            var infos = new PcanNative.ChannelInformation[count];
+            var infos = new PcanNative.ChannelInformation[count + spare];
+            uint status;
             fixed (PcanNative.ChannelInformation* p = infos)
             {
-                uint status = PcanNative.GetValue(PcanNative.NoneBus, PcanNative.ParamAttachedChannels, p, (uint)(count * sizeof(PcanNative.ChannelInformation)));
-                if (status != PcanNative.Ok) throw new InvalidOperationException(PcanNative.ErrorText(status));
+                status = PcanNative.GetValue(PcanNative.NoneBus, PcanNative.ParamAttachedChannels, p, (uint)(infos.Length * sizeof(PcanNative.ChannelInformation)));
             }
 
+            if (status != PcanNative.Ok) continue;
             foreach (PcanNative.ChannelInformation info in infos)
             {
+                if (info.ChannelHandle == 0) continue; // spare room the driver did not fill
                 if ((info.ChannelCondition & (PcanNative.ConditionAvailable | PcanNative.ConditionOccupied)) == 0) continue;
                 devices.Add(Describe(info));
             }

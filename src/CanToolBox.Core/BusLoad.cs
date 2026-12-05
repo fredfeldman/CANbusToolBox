@@ -16,10 +16,17 @@ public readonly record struct FrameBits(int NominalBits, int DataBits)
 /// Classic CAN is exact: the frame's bit stream (including its CRC-15) is built and the stuff bits
 /// counted. CAN FD counts dynamic stuff bits exactly from SOF to the end of the data field, then adds
 /// the fixed-stuffed stuff-count and CRC fields (ISO 11898-1:2015). CAN XL is estimated from its length.
+/// The bit stream is built on the stack, so counting allocates nothing.
 /// </remarks>
 public static class FrameBitCounter
 {
     private const int InterframeSpace = 3;
+
+    /// <summary>SOF to the end of the data field of the longest Classic frame (extended ID, 8 bytes) is 119 bits.</summary>
+    private const int ClassicMaxBits = 128;
+
+    /// <summary>SOF to the end of the data field of the longest CAN FD frame (extended ID, 64 bytes) is 554 bits.</summary>
+    private const int FdMaxBits = 576;
 
     public static FrameBits Count(CanFrame frame)
     {
@@ -41,7 +48,7 @@ public static class FrameBitCounter
 
     private static FrameBits CountClassic(CanFrame f)
     {
-        var bits = new BitList(160);
+        var bits = new BitBuffer(stackalloc byte[ClassicMaxBits]);
         bits.Add(0, 1); // SOF
         if (f.IsExtended)
         {
@@ -61,16 +68,16 @@ public static class FrameBitCounter
 
         bits.Add((uint)f.Dlc, 4);
         foreach (byte b in f.Data.Span) bits.Add(b, 8);
-        bits.Add(Crc15(bits), 15);
+        bits.Add(Crc15(bits.Bits), 15);
 
-        int stuffed = bits.Count + CountStuffBits(bits, 0, bits.Count, out _);
+        int stuffed = bits.Count + CountStuffBits(bits.Bits, out _);
         // CRC delimiter, ACK slot, ACK delimiter, EOF (7): never stuffed.
         return new FrameBits(stuffed + 1 + 1 + 1 + 7 + InterframeSpace, 0);
     }
 
     private static FrameBits CountFd(CanFrame f)
     {
-        var bits = new BitList(64 + 8 * 64);
+        var bits = new BitBuffer(stackalloc byte[FdMaxBits]);
         bits.Add(0, 1); // SOF
         if (f.IsExtended)
         {
@@ -95,7 +102,7 @@ public static class FrameBitCounter
         bits.Add((uint)f.Dlc, 4);
         foreach (byte b in f.Data.Span) bits.Add(b, 8);
 
-        int stuffBits = CountStuffBits(bits, 0, bits.Count, out int stuffInArbitration, arbitrationEnd);
+        int stuffBits = CountStuffBits(bits.Bits, out int stuffInArbitration, arbitrationEnd);
         int crcLength = f.Length <= 16 ? 17 : 21;
         int fixedStuffBits = crcLength == 17 ? 6 : 7; // one before the stuff count, then one every 4 bits
         const int stuffCount = 4;                     // 3-bit Gray-coded count + parity
@@ -129,13 +136,13 @@ public static class FrameBitCounter
     /// Counts the stuff bits a transmitter inserts after five equal bits in a row
     /// (the stuff bit itself starts the next run).
     /// </summary>
-    private static int CountStuffBits(BitList bits, int start, int end, out int stuffBefore, int boundary = int.MaxValue)
+    private static int CountStuffBits(ReadOnlySpan<byte> bits, out int stuffBefore, int boundary = int.MaxValue)
     {
         int count = 0;
         stuffBefore = 0;
         int run = 0;
         int last = -1;
-        for (int i = start; i < end; i++)
+        for (int i = 0; i < bits.Length; i++)
         {
             int bit = bits[i];
             if (bit == last)
@@ -161,10 +168,10 @@ public static class FrameBitCounter
     }
 
     /// <summary>CAN CRC-15 (polynomial 0x4599) over the unstuffed bits from SOF to the end of the data field.</summary>
-    internal static uint Crc15(BitList bits)
+    internal static uint Crc15(ReadOnlySpan<byte> bits)
     {
         uint crc = 0;
-        for (int i = 0; i < bits.Count; i++)
+        for (int i = 0; i < bits.Length; i++)
         {
             uint nxt = (uint)bits[i] ^ ((crc >> 14) & 1);
             crc = (crc << 1) & 0x7FFF;
@@ -174,18 +181,19 @@ public static class FrameBitCounter
         return crc;
     }
 
-    internal sealed class BitList(int capacity)
+    /// <summary>A frame's bits, one per byte, in a buffer the caller provides (on the stack).</summary>
+    private ref struct BitBuffer(Span<byte> buffer)
     {
-        private readonly List<byte> _bits = new(capacity);
+        private readonly Span<byte> _buffer = buffer;
 
-        public int Count => _bits.Count;
+        public int Count { get; private set; }
 
-        public int this[int index] => _bits[index];
+        public readonly ReadOnlySpan<byte> Bits => _buffer[..Count];
 
         /// <summary>Adds the low <paramref name="width"/> bits of <paramref name="value"/>, most significant first.</summary>
         public void Add(uint value, int width)
         {
-            for (int i = width - 1; i >= 0; i--) _bits.Add((byte)((value >> i) & 1));
+            for (int i = width - 1; i >= 0; i--) _buffer[Count++] = (byte)((value >> i) & 1);
         }
     }
 }
@@ -221,12 +229,12 @@ public sealed class BusLoadMeter : IFrameSink
     {
         // TxEcho frames were on the bus too; Tx (not yet confirmed) would be counted twice.
         if (frame.Direction == FrameDirection.Tx) return;
-        double seconds;
+        // Counting the bits needs no state, so it runs outside the lock; only the totals are shared.
+        FrameBits bits = FrameBitCounter.Count(frame);
         lock (_lock)
         {
             if (!_channels.TryGetValue(frame.Channel, out ChannelState? state)) return;
-            seconds = FrameBitCounter.Count(frame).Seconds(state.NominalBitrate, state.DataBitrate);
-            state.BusySeconds += seconds;
+            state.BusySeconds += bits.Seconds(state.NominalBitrate, state.DataBitrate);
             state.Frames++;
         }
     }

@@ -12,8 +12,10 @@ internal static partial class PlinNative
 {
     public const string Library = "PLinApi.dll";
 
+    // TLINError (PLinApi.h): errOK = 0, errXmtQueueFull = 1, errIllegalPeriod = 2, errRcvQueueEmpty = 3, …
     public const int Ok = 0;
-    public const int ErrRcvQueueEmpty = 1;
+    public const int ErrXmtQueueFull = 1;
+    public const int ErrRcvQueueEmpty = 3;
 
     // TLINHardwareMode
     public const byte ModeNone = 0;
@@ -68,6 +70,11 @@ internal static partial class PlinNative
         public byte Checksum;
     }
 
+    /// <summary>
+    /// TLINRcvMsg. PLinApi.h declares it without a #pragma pack, so it has default (8-byte) alignment:
+    /// 14 bytes of byte fields, ErrorFlags (TLINMsgErrors, an int) at 16, TimeStamp (unsigned __int64) at 24,
+    /// hHw (HLINHW, a WORD) at 32, padded to 40 bytes.
+    /// </summary>
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct LinRcvMsg
     {

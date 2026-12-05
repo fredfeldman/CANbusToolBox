@@ -7,7 +7,7 @@ public sealed record ReplayOptions
     /// <summary>1 = real time, 2 = twice as fast; 0 or less = as fast as possible.</summary>
     public double Speed { get; init; } = 1.0;
 
-    /// <summary>Start again from the beginning when the frames run out.</summary>
+    /// <summary>Start again from the beginning when the frames run out. The replay ends when a pass sends nothing.</summary>
     public bool Loop { get; init; }
 
     /// <summary>Only replay frames that pass this filter.</summary>
@@ -68,8 +68,10 @@ public static class FrameReplayer
     {
         using var timerResolution = TimerResolution.Raise();
         long emitted = 0;
+        long emittedThisPass;
         do
         {
+            emittedThisPass = 0;
             long? firstNs = null;
             var clock = Stopwatch.StartNew();
             foreach (CanFrame frame in frames())
@@ -87,9 +89,10 @@ public static class FrameReplayer
                 ValueTask pending = emit(frame, ct);
                 if (!pending.IsCompletedSuccessfully) pending.AsTask().GetAwaiter().GetResult();
                 emitted++;
+                emittedThisPass++;
             }
         }
-        while (options.Loop && !ct.IsCancellationRequested && emitted > 0);
+        while (options.Loop && !ct.IsCancellationRequested && emittedThisPass > 0); // a pass that sends nothing would spin forever
 
         ct.ThrowIfCancellationRequested(); // a cancel during the last frame still counts as cancelled
         return emitted;

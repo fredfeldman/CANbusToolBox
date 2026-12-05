@@ -113,6 +113,9 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
     private int _framesInBlock;
     private double _lastFrameSeconds;
 
+    // Completed and replaced whenever a frame starts, continues or completes a reception.
+    private TaskCompletionSource _activity = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     public IsoTpChannel(IsoTpOptions options, FrameSender send)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -151,6 +154,51 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException($"No answer on {Id(Options.RxId)} within {timeout.TotalMilliseconds:0} ms.");
+        }
+    }
+
+    /// <summary>
+    /// The next complete message, where <paramref name="timeout"/> covers only the wait for it to start (its
+    /// single frame or first frame), as UDS P2 does. Once a first frame has come, the transfer may take as long
+    /// as its consecutive frames keep coming within <see cref="IsoTpOptions.Timeout"/> (N_Cr) of each other;
+    /// a transfer that stops is an <see cref="IsoTpException"/>.
+    /// </summary>
+    public async Task<byte[]> ReceiveStartedWithinAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        var clock = Stopwatch.StartNew();
+        while (true)
+        {
+            // Take the signal before looking, so a frame that comes in between still wakes us.
+            Task activity = Volatile.Read(ref _activity).Task;
+            if (_received.Reader.TryRead(out byte[]? message)) return message;
+
+            TimeSpan wait;
+            lock (_lock)
+            {
+                if (_buffer is not null)
+                {
+                    wait = Options.Timeout - TimeSpan.FromSeconds(_clock.Elapsed.TotalSeconds - _lastFrameSeconds);
+                    if (wait <= TimeSpan.Zero)
+                    {
+                        _buffer = null;
+                        throw new IsoTpException($"The message on {Id(Options.RxId)} broke off: no consecutive frame within {Options.Timeout.TotalMilliseconds:0} ms.");
+                    }
+                }
+                else
+                {
+                    wait = timeout - clock.Elapsed;
+                    if (wait <= TimeSpan.Zero) throw new TimeoutException($"No answer on {Id(Options.RxId)} within {timeout.TotalMilliseconds:0} ms.");
+                }
+            }
+
+            try
+            {
+                await activity.WaitAsync(wait, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                // Look again: the loop decides which timeout ran out.
+            }
         }
     }
 
@@ -225,6 +273,7 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
         if (length == 0 || offset + length > d.Length) return;
         lock (_lock) _buffer = null; // a single frame ends any transfer in progress
         _received.Writer.TryWrite(d.Slice(offset, length).ToArray());
+        SignalActivity();
     }
 
     private void OnFirstFrame(ReadOnlySpan<byte> d)
@@ -256,6 +305,7 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
             _lastFrameSeconds = _clock.Elapsed.TotalSeconds;
         }
 
+        SignalActivity();
         SendFlowControl(FlowContinue);
     }
 
@@ -300,8 +350,12 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
         }
 
         if (complete is not null) _received.Writer.TryWrite(complete);
+        SignalActivity();
         if (askForMore) SendFlowControl(FlowContinue);
     }
+
+    private void SignalActivity() =>
+        Interlocked.Exchange(ref _activity, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
 
     private void SendFlowControl(byte status)
     {
@@ -369,6 +423,9 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
         while (sent < length)
         {
             (byte blockSize, TimeSpan separation) = await WaitForFlowControlAsync(ct).ConfigureAwait(false);
+
+            // Task.Delay wakes on the system timer, 15.6 ms by default: ask for 1 ms while pacing a block.
+            using TimerResolution? resolution = separation >= PreciseWaitLimit ? TimerResolution.Raise() : null;
             var pace = Stopwatch.StartNew();
             for (int inBlock = 0; sent < length && (blockSize == 0 || inBlock < blockSize); inBlock++)
             {
@@ -416,14 +473,25 @@ public sealed class IsoTpChannel : IFrameSink, IDisposable
         }
     }
 
-    /// <summary>Waits until <paramref name="since"/> reaches <paramref name="due"/>, more finely than Task.Delay.</summary>
+    /// <summary>Separations shorter than this are waited for precisely on the thread; longer ones with Task.Delay.</summary>
+    private static readonly TimeSpan PreciseWaitLimit = TimeSpan.FromMilliseconds(2);
+
+    /// <summary>
+    /// Waits until <paramref name="since"/> reaches <paramref name="due"/>. Waits of 2 ms and more use Task.Delay,
+    /// which holds no thread; shorter ones (such as the 100–900 µs STmin values) are timed precisely on this
+    /// thread, briefly. Both end at once on cancellation.
+    /// </summary>
     private static async Task WaitAsync(Stopwatch since, TimeSpan due, CancellationToken ct)
     {
         TimeSpan remaining = due - since.Elapsed;
         if (remaining <= TimeSpan.Zero) return;
-        if (remaining > TimeSpan.FromMilliseconds(20)) await Task.Delay(remaining - TimeSpan.FromMilliseconds(16), ct).ConfigureAwait(false);
-        using var never = new ManualResetEvent(false);
-        TimerResolution.WaitUntil(since, due.TotalSeconds, never);
+        if (remaining >= PreciseWaitLimit)
+        {
+            await Task.Delay(remaining, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (!TimerResolution.WaitUntil(since, due.TotalSeconds, ct.WaitHandle)) ct.ThrowIfCancellationRequested();
     }
 
     /// <summary>

@@ -63,7 +63,14 @@ internal sealed class ScriptLoop : SynchronizationContext, IDisposable
     public override void Post(SendOrPostCallback d, object? state)
     {
         _queue.Enqueue((d, state));
-        _wake.Set();
+        try
+        {
+            _wake.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // The loop has ended; nothing runs what is posted any more.
+        }
     }
 
     public override void Send(SendOrPostCallback d, object? state)
@@ -114,16 +121,34 @@ internal sealed class ScriptLoop : SynchronizationContext, IDisposable
     public void RequestStop()
     {
         _stopping = true;
-        _wake.Set();
+        try
+        {
+            _wake.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already ended and disposed.
+        }
     }
 
     /// <summary>Waits for the loop thread to end. False when it is still busy, such as a script stuck in a loop.</summary>
     public bool Join(TimeSpan timeout) => !_thread.IsAlive || _thread.Join(timeout);
 
+    /// <summary>Asks the loop to end without waiting for it: a script stuck in a loop must not block the caller (the UI).</summary>
     public void Dispose()
     {
         RequestStop();
-        if (Join(TimeSpan.FromSeconds(1))) _wake.Dispose();
+        if (Join(TimeSpan.Zero))
+        {
+            _wake.Dispose();
+            return;
+        }
+
+        // The event is disposed once the thread has ended; a thread that never ends keeps it.
+        _ = Task.Run(() =>
+        {
+            if (Join(TimeSpan.FromSeconds(30))) _wake.Dispose();
+        });
     }
 
     private void Run()

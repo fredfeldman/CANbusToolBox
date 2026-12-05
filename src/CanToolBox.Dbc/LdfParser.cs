@@ -39,7 +39,7 @@ public static class LdfParser
     public static DbcDatabase Load(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        return Parse(File.ReadAllText(path), path);
+        return Parse(DbcParser.ReadText(File.ReadAllBytes(path)), path); // UTF-8, else Windows-1252/Latin-1 as DBC
     }
 
     public static DbcDatabase Parse(string text, string? fileName = null)
@@ -726,9 +726,10 @@ public static class LdfParser
         {
             Token t = Next();
             if (t.Kind != TokenKind.Number) throw new FormatException($"a number expected, found {Describe(t)}.");
-            return t.Text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-                ? ParseInteger(t)
-                : double.Parse(t.Text, NumberStyles.Float, CultureInfo.InvariantCulture);
+            if (t.Text.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return ParseInteger(t);
+            return double.TryParse(t.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)
+                ? d
+                : throw new FormatException($"a number expected, found '{t.Text}' (line {t.Line}).");
         }
 
         public long Integer() => ParseInteger(Next());
@@ -774,10 +775,19 @@ public static class LdfParser
         {
             if (t.Kind != TokenKind.Number) throw new FormatException($"a number expected, found {Describe(t)}.");
             string s = t.Text;
-            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase)) return Convert.ToInt64(s[2..], 16);
+            if (s.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
+            {
+                if (ulong.TryParse(s.AsSpan(2), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out ulong hex) && hex <= long.MaxValue)
+                {
+                    return (long)hex;
+                }
+
+                throw new FormatException($"a hexadecimal number expected, found {s}.");
+            }
+
             if (long.TryParse(s, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long v)) return v;
-            double d = double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture);
-            if (d != Math.Floor(d)) throw new FormatException($"a whole number expected, found {s}.");
+            if (!double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out double d)) throw new FormatException($"a number expected, found {s}.");
+            if (d != Math.Floor(d) || d < long.MinValue || d >= long.MaxValue) throw new FormatException($"a whole number expected, found {s}.");
             return (long)d;
         }
 

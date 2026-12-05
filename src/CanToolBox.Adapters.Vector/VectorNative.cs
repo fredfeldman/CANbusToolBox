@@ -62,6 +62,22 @@ internal static unsafe partial class VectorNative
     public const uint BusActiveCapCan = 0x0001_0000;
     public const byte HwTypeVirtual = 1;
 
+    /// <summary>XLcanRxEvent.flagsChip: the receive queue overflowed and events were lost (XL_CAN_QUEUE_OVERFLOW in vxlapi.h).</summary>
+    public const ushort CanQueueOverflow = 0x0100;
+
+    // XLbusParams.data.can(FD).canOpMode (XL_BUS_PARAMS_CANOPMODE_* in vxlapi.h).
+    public const byte CanOpModeCan20 = 0x01;
+    public const byte CanOpModeCanFd = 0x02;
+    public const byte CanOpModeCanFdNoIso = 0x08;
+
+    // Offsets inside the byte-packed XLchannelConfig (vxlapi.h): busParams starts at 63 with busType, then the
+    // union. For CAN and CAN FD the union starts with the (arbitration) bitrate; the FD variant has dataBitRate
+    // after eight single-byte timing fields; both variants keep canOpMode at union offset 16.
+    private const int BusParamsTypeOffset = 63;
+    private const int BusParamsBitrateOffset = 67;
+    private const int BusParamsDataBitrateOffset = 79;
+    private const int BusParamsCanOpModeOffset = 83;
+
     /// <summary>sizeof(XLchannelConfig): the structure is byte-packed.</summary>
     public const int ChannelConfigSize = 227;
 
@@ -132,7 +148,23 @@ internal static unsafe partial class VectorNative
 
     /// <summary>One CAN-capable entry of XLdriverConfig.</summary>
     public sealed record ChannelConfig(string Name, byte HwType, byte HwIndex, byte HwChannel, byte ChannelIndex,
-        ulong ChannelMask, uint ChannelCapabilities, uint BusCapabilities, uint SerialNumber, string TransceiverName);
+        ulong ChannelMask, uint ChannelCapabilities, uint BusCapabilities, uint SerialNumber, string TransceiverName)
+    {
+        /// <summary>busParams.busType: what the channel is currently set up for (<see cref="BusTypeCan"/>), 0 when not set up.</summary>
+        public uint BusParamsType { get; init; }
+
+        /// <summary>The (arbitration) bitrate the channel currently runs at, as its owner set it; 0 when unknown.</summary>
+        public uint Bitrate { get; init; }
+
+        /// <summary>The CAN FD data bitrate the channel currently runs at; only meaningful when <see cref="IsFd"/>.</summary>
+        public uint DataBitrate { get; init; }
+
+        /// <summary>busParams canOpMode (<see cref="CanOpModeCan20"/>, <see cref="CanOpModeCanFd"/>, …).</summary>
+        public byte CanOpMode { get; init; }
+
+        /// <summary>The channel is set up for CAN FD (ISO or not).</summary>
+        public bool IsFd => BusParamsType == BusTypeCan && (CanOpMode & (CanOpModeCanFd | CanOpModeCanFdNoIso)) != 0;
+    }
 
     /// <summary>Reads the channel list out of a raw XLdriverConfig.</summary>
     public static IReadOnlyList<ChannelConfig> ParseDriverConfig(ReadOnlySpan<byte> config)
@@ -154,7 +186,13 @@ internal static unsafe partial class VectorNative
                 ChannelCapabilities: BinaryPrimitives.ReadUInt32LittleEndian(c[50..]),
                 BusCapabilities: BinaryPrimitives.ReadUInt32LittleEndian(c[54..]),
                 SerialNumber: BinaryPrimitives.ReadUInt32LittleEndian(c[147..]),
-                TransceiverName: CString(c.Slice(155, 32))));
+                TransceiverName: CString(c.Slice(155, 32)))
+            {
+                BusParamsType = BinaryPrimitives.ReadUInt32LittleEndian(c[BusParamsTypeOffset..]),
+                Bitrate = BinaryPrimitives.ReadUInt32LittleEndian(c[BusParamsBitrateOffset..]),
+                DataBitrate = BinaryPrimitives.ReadUInt32LittleEndian(c[BusParamsDataBitrateOffset..]),
+                CanOpMode = c[BusParamsCanOpModeOffset],
+            });
         }
 
         return channels;

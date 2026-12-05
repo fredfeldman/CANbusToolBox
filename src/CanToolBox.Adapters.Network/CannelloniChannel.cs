@@ -57,6 +57,7 @@ public sealed class CannelloniChannel : BusChannelBase
             throw new IOException($"Cannot listen on UDP port {endpoint.LocalPort}: {ex.Message}", ex);
         }
 
+        IgnoreConnectionResets(udp.Client);
         var channel = new CannelloniChannel(device, config, udp, new IPEndPoint(address, endpoint.Port));
         channel.UpdateStatus(s => s with { State = BusState.ErrorActive });
         channel._receiveLoop = Task.Run(channel.ReceiveLoopAsync);
@@ -169,15 +170,38 @@ public sealed class CannelloniChannel : BusChannelBase
         return frames;
     }
 
+    /// <summary>Socket errors in a row (with growing pauses, about 5 s in all) after which the channel gives up.</summary>
+    internal const int MaxReceiveFailures = 10;
+
+    /// <summary>
+    /// Windows reports an ICMP "port unreachable" for an earlier send as an error on the next receive, over and
+    /// over while the far end is not listening yet. Turn that off (SIO_UDP_CONNRESET), so a receive error is real.
+    /// </summary>
+    private static void IgnoreConnectionResets(Socket socket)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const int SioUdpConnReset = unchecked((int)0x9800000C);
+        try
+        {
+            socket.IOControl(SioUdpConnReset, [0, 0, 0, 0], null);
+        }
+        catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException)
+        {
+            // Not available: such errors are then skipped in the receive loop.
+        }
+    }
+
     private async Task ReceiveLoopAsync()
     {
         CancellationToken ct = _stop.Token;
+        int failures = 0;
         while (!ct.IsCancellationRequested)
         {
             UdpReceiveResult result;
             try
             {
                 result = await _udp.ReceiveAsync(ct).ConfigureAwait(false);
+                failures = 0;
             }
             catch (OperationCanceledException)
             {
@@ -187,22 +211,56 @@ public sealed class CannelloniChannel : BusChannelBase
             {
                 break;
             }
-            catch (SocketException)
+            catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionReset)
             {
                 continue; // ICMP port unreachable from the far end; keep listening
             }
-
-            if (!result.RemoteEndPoint.Address.Equals(_remote.Address) && !IPAddress.IsLoopback(_remote.Address)) continue;
-            List<CanFrame>? frames = ParsePacket(result.Buffer);
-            if (frames is null)
+            catch (SocketException)
             {
-                BadPackets++;
-                UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
+                // A persistent error would spin this loop: pause a little longer each time, then give up.
+                if (++failures >= MaxReceiveFailures)
+                {
+                    if (!IsDisposed) UpdateStatus(s => s with { State = BusState.Stopped, AdapterErrors = s.AdapterErrors + 1 });
+                    break;
+                }
+
+                CountAdapterError();
+                try
+                {
+                    await Task.Delay(Math.Min(1000, 10 << failures), ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+
                 continue;
             }
 
-            long now = HostClock.NowNs;
-            foreach (CanFrame frame in frames) Publish(frame with { TimestampNs = now, TimestampSource = TimestampSource.Host });
+            try
+            {
+                Handle(result);
+            }
+            catch (Exception)
+            {
+                // A failing status subscriber must not end the receive loop.
+                CountAdapterError();
+            }
         }
+    }
+
+    private void Handle(UdpReceiveResult result)
+    {
+        if (!result.RemoteEndPoint.Address.Equals(_remote.Address) && !IPAddress.IsLoopback(_remote.Address)) return;
+        List<CanFrame>? frames = ParsePacket(result.Buffer);
+        if (frames is null)
+        {
+            BadPackets++;
+            CountAdapterError();
+            return;
+        }
+
+        long now = HostClock.NowNs;
+        foreach (CanFrame frame in frames) Publish(frame with { TimestampNs = now, TimestampSource = TimestampSource.Host });
     }
 }

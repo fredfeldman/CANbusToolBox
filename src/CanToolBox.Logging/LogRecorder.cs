@@ -77,8 +77,9 @@ public sealed class LogRecorder : IFrameSink, IAsyncDisposable
                 if (Error is null) _writer.Write(frame);
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex)
         {
+            // Whatever went wrong, stop taking frames so they are not queued for a writer that is gone.
             Error = ex;
             _queue.Writer.TryComplete();
             while (_queue.Reader.TryRead(out _)) Interlocked.Increment(ref _dropped);
@@ -89,7 +90,7 @@ public sealed class LogRecorder : IFrameSink, IAsyncDisposable
             {
                 _writer.Dispose();
             }
-            catch (IOException ex)
+            catch (Exception ex)
             {
                 Error ??= ex;
             }

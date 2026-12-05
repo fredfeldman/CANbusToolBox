@@ -56,7 +56,12 @@ public sealed class FirmwareImage
         return new FirmwareImage(image.Segments, path);
     }
 
-    /// <summary>Intel HEX: data (00), end (01), segment addresses (02, 03) and linear addresses (04, 05).</summary>
+    private const string CutOff = "The file ends without an end-of-file record: it may be cut off.";
+
+    /// <summary>
+    /// Intel HEX: data (00), end (01), segment addresses (02, 03) and linear addresses (04, 05).
+    /// A file without its end record is refused, since it may have been cut off.
+    /// </summary>
     public static FirmwareImage ParseIntelHex(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
@@ -99,20 +104,28 @@ public sealed class FirmwareImage
             }
         }
 
-        return Build(pieces);
+        FirmwareImage image = Build(pieces);
+        if (!ended) throw new FormatException(CutOff);
+        return image;
     }
 
-    /// <summary>Motorola S-records: S1/S2/S3 data with 16/24/32-bit addresses; S0, S5–S9 are skipped.</summary>
+    /// <summary>
+    /// Motorola S-records: S1/S2/S3 data with 16/24/32-bit addresses, ended by S7/S8/S9; S0 is skipped.
+    /// A file without its terminator is refused, and an S5/S6 record count must match the data records.
+    /// </summary>
     public static FirmwareImage ParseSRecord(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
         var pieces = new List<(uint Address, byte[] Data)>();
         int lineNumber = 0;
+        int dataRecords = 0;
+        bool ended = false;
         foreach (string raw in text.Split('\n'))
         {
             lineNumber++;
             string line = raw.Trim();
             if (line.Length == 0) continue;
+            if (ended) break;
             if (line.Length < 4 || line[0] is not ('S' or 's')) throw new FormatException($"Line {lineNumber}: an S-record starts with 'S'.");
             char type = line[1];
             byte[] r = HexBytes(line.AsSpan(2), lineNumber);
@@ -122,20 +135,35 @@ public sealed class FirmwareImage
             if (sum != 0xFF) throw new FormatException($"Line {lineNumber}: checksum error.");
             int addressLength = type switch
             {
-                '1' => 2,
-                '2' => 3,
-                '3' => 4,
-                '0' or '5' or '6' or '7' or '8' or '9' => 0,
+                '1' or '5' or '9' => 2,
+                '2' or '6' or '8' => 3,
+                '3' or '7' => 4,
+                '0' => 0,
                 _ => throw new FormatException($"Line {lineNumber}: unknown record type S{type}."),
             };
             if (addressLength == 0) continue;
             if (r.Length < 2 + addressLength) throw new FormatException($"Line {lineNumber}: the record is too short.");
             uint address = 0;
             for (int i = 0; i < addressLength; i++) address = (address << 8) | r[1 + i];
-            pieces.Add((address, r[(1 + addressLength)..^1]));
+            switch (type)
+            {
+                case '1' or '2' or '3':
+                    dataRecords++;
+                    pieces.Add((address, r[(1 + addressLength)..^1]));
+                    break;
+                case '5' or '6':
+                    // The address field holds the number of S1–S3 records before it.
+                    if (address != dataRecords) throw new FormatException($"Line {lineNumber}: the count record says {address} data records, but there are {dataRecords}.");
+                    break;
+                default:
+                    ended = true; // S7, S8, S9: the start address, and the end of the file
+                    break;
+            }
         }
 
-        return Build(pieces);
+        FirmwareImage image = Build(pieces);
+        if (!ended) throw new FormatException(CutOff);
+        return image;
     }
 
     /// <summary>CRC-32 (IEEE 802.3, as zip uses), the common check value for flash blocks.</summary>

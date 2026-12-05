@@ -44,6 +44,7 @@ public sealed class SocketcandChannel : BusChannelBase
             try
             {
                 await tcp.ConnectAsync(endpoint.Host, endpoint.Port, timeout.Token).ConfigureAwait(false);
+                EnableKeepAlive(tcp.Client);
                 channel = new SocketcandChannel(device, config, tcp) { Endpoint = endpoint };
                 await channel.HandshakeAsync(endpoint.Bus, timeout.Token).ConfigureAwait(false);
             }
@@ -61,6 +62,30 @@ public sealed class SocketcandChannel : BusChannelBase
             if (channel is not null) await channel.DisposeAsync().ConfigureAwait(false);
             else tcp.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>
+    /// A quiet bus sends nothing, so a pulled cable or a crashed server would go unnoticed for hours. TCP
+    /// keepalive probes after 5 s of silence, every second, and gives up after 3 misses; the read then fails
+    /// and the channel shows as stopped. Each option is best effort, as not every platform has all of them.
+    /// </summary>
+    internal static void EnableKeepAlive(Socket socket)
+    {
+        TrySet(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, 1);
+        TrySet(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveTime, 5);
+        TrySet(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveInterval, 1);
+        TrySet(SocketOptionLevel.Tcp, SocketOptionName.TcpKeepAliveRetryCount, 3);
+
+        void TrySet(SocketOptionLevel level, SocketOptionName name, int value)
+        {
+            try
+            {
+                socket.SetSocketOption(level, name, value);
+            }
+            catch (Exception ex) when (ex is SocketException or PlatformNotSupportedException)
+            {
+            }
         }
     }
 
@@ -111,7 +136,12 @@ public sealed class SocketcandChannel : BusChannelBase
         }
 
         _stop.Dispose();
-        _sendLock.Dispose();
+
+        // A send still running releases the lock when its write fails on the closed socket; dispose it only after that.
+        if (SendsDrained || await WaitForSendsAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
+        {
+            _sendLock.Dispose();
+        }
     }
 
     internal static string FormatSend(CanFrame frame)
@@ -166,22 +196,36 @@ public sealed class SocketcandChannel : BusChannelBase
             {
                 string? element = await _reader.ReadAsync(ct).ConfigureAwait(false);
                 if (element is null) break;
-                if (ParseFrame(element) is CanFrame frame)
+                try
                 {
-                    Publish(frame with { TimestampNs = HostClock.NowNs, TimestampSource = TimestampSource.Host });
+                    Handle(element);
                 }
-                else if (element.StartsWith("error", StringComparison.Ordinal))
+                catch (Exception)
                 {
-                    UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
+                    // A failing status subscriber must not end the receive loop.
+                    CountAdapterError();
                 }
             }
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or SocketException)
         {
-            // Connection closed.
+            // Connection closed, or lost (keepalive gave up).
         }
 
+        // The link is gone: show it, so the user does not wait for frames that cannot come.
         if (!IsDisposed) UpdateStatus(s => s with { State = BusState.Stopped });
+    }
+
+    private void Handle(string element)
+    {
+        if (ParseFrame(element) is CanFrame frame)
+        {
+            Publish(frame with { TimestampNs = HostClock.NowNs, TimestampSource = TimestampSource.Host });
+        }
+        else if (element.StartsWith("error", StringComparison.Ordinal))
+        {
+            CountAdapterError();
+        }
     }
 
     /// <summary>Splits the byte stream into the text between <c>&lt;</c> and <c>&gt;</c>.</summary>

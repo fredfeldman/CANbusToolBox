@@ -1,6 +1,6 @@
 # CANbus Tool Box — Plan
 
-Status: draft, 2026-12-03. Nothing is built yet.
+Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; next the open Phase 7 points and the feature backlog.
 
 ## Decisions so far
 
@@ -115,6 +115,98 @@ What exists: **LIN** is a frame format of its own (`FrameFormat.Lin`): data fram
 Known limits: CAN XL still has no hardware adapter; only the virtual bus, text form, CSV and candump carry it, and MF4 leaves it out. socketcand bridges are Classic CAN only and cannot send remote frames; no bridge can set the remote bus's bitrate. PLIN has not been tested with hardware. LIN is not written to ASC, BLF or TRC.
 
 Also added after Phase 6 (2026-12-03): **LDF import.** `LdfParser` reads LIN 1.3–2.2A description files into the DBC model: frames and diagnostic frames become `DbcMessage`s marked `IsLin` (matched only by LIN frames), signals become little-endian signals with the scale, offset, unit and value names of their encoding types, and the checksum model follows the cluster's and each publisher's `LIN_protocol`. Schedule tables become `LinScheduleTable`s whose slots are ready frames: whole frames the master publishes, headers for slave frames, and master requests for AssignNAD, SaveConfiguration, AssignFrameIdRange, ConditionalChangeNAD, DataDump and FreeFormat. The app loads `.ldf` through DBC…, decodes LIN in Trace, Signals and Plot, and adds a schedule to the transmit list to run as LIN master; rows that do not suit the bus are left out of a sequence. `samples/ctb-demo.ldf` describes the virtual LIN demo. Checked in the app: the demo's signals decode live, and the ReadSensorId schedule got the sensor's answer. Not read: signal groups, dynamic frames, event-triggered frame payloads, LIN 2.0 AssignFrameId. MF4 files have not yet been checked with asammdf or Vector tools. CANopen has no SDO block transfer, LSS or node guarding, and the master does not write PDO mappings.
+
+## Code review (2026-12-05)
+
+A full read-through of every project after the 0.1.0 release, split into five areas (core and SLCAN/gs_usb/virtual adapters; vendor and network adapters; logging and DBC/LDF; diagnostics and scripting; the WPF app). The findings marked ✔ were checked against the code again; findings about vendor APIs marked "header" come from memory of the vendor headers and must be checked against the real header before changing anything. Overall the protocol and format code is careful and mostly right (CAN FD DLCs, CRC and stuff bits, bit timing, ISO-TP, UDS, SDO, J1939 transport, BLF/MF4 layouts, Intel/Motorola signals, P/Invoke struct layouts). The weak spots are lifecycle and threading at the hardware edge, robustness against bad files, crash handling in the app, and parts of the flash workflow.
+
+**Phase 7 — Hardening** (do before more features and before the real-hardware tests)
+
+Status 2026-12-05: items 1–30 are done except the open points below; 398 tests (91 new, in `Phase7*Tests.cs`; the test project now references the app and targets net10.0-windows). Checked in the app: flashing the demo ECU and reading it back (identical, CRC 4F1F25F1), Tester present keeping the session open, the CANopen Stop button, no crash log, settings files untouched. Still open from this list:
+- Vendor values written from memory of the headers, to check against PLinApi.h and vxlapi.h before the first hardware test: PLIN `errRcvQueueEmpty = 3`, `TLINRcvMsg` default alignment (40 bytes), XL V4 receive queue 8192–524288 bytes, `XL_CAN_QUEUE_OVERFLOW = 0x100`, the XLchannelConfig busParams offsets and CANOPMODE values.
+- Item 25: gs_usb still reads with one outstanding 200 ms transfer (no overlapped reads); gs_usb has no device abstraction, so its channel code has no tests.
+- Item 26: Kvaser Classic timing still assumes a 16 MHz clock; Vector Classic still ignores user segments (no `xlCanSetChannelParams`).
+- Item 21: signal history has a 5-million-sample budget now, but is still keyed by signal, not by channel and signal.
+- Item 22: the MF4 reader streams and has no 2 GiB limit, but sorts records only within a 65,536-frame window per data group; VLSD bytes and SD chains are still held in memory.
+- Item 17: scripts run from the editor unload after the run; code typed into the console does not.
+- Item 20: the history refill after a DBC or filter change runs in 4 ms slices on the UI thread, not on a worker.
+- J1939 abort reasons 9 and 250 are from memory of J1939-21.
+
+Must fix: can program an ECU wrongly, crash the app or lose data.
+
+1. ✔ **Flasher erases per segment** (`UdsFlasher.cs` ~93-128): segment B's sector erase can wipe the tail of segment A when both share a sector, and verify has already passed for A. Erase all ranges first (rounded to sectors), then write all, then verify.
+2. ✔ **TesterPresent keep-alive interrupts transfers** (`DiagnosticsViewModel.Refresh`): the 2 s `3E 80` goes out through a separate ISO-TP channel even while a flash runs, which aborts a multi-frame TransferData at the ECU. Skip it while busy, or send it through the UDS transport.
+3. ✔ **Truncated firmware files are accepted** (`Firmware.cs`): Intel HEX without an `01` record and S-records without S7/S8/S9 parse fine. Require the end record; check S5/S6 counts.
+4. Flash error paths: a late duplicate `76 n` aborts the next block (skip responses with the previous counter); a check routine without status counts as passed; `85 82`/`28` are not undone when ResetAfter is off; only Stop shows the "ECU may be half-programmed" warning. Block Disconnect while a flash runs.
+5. ✔ **No global exception handler** (`App.xaml.cs` is empty): add `DispatcherUnhandledException`, `AppDomain.UnhandledException` and `TaskScheduler.UnobservedTaskException` handlers that log to a crash file and show the error. Widen narrow catches (script library `New`/`List`, LDF hex parsing, seed-key plug-in loading).
+6. ✔ **Reader threads are not guarded** (gs_usb, SLCAN, PCAN, Kvaser, Vector, PLIN): an exception from `Publish`/`StatusChanged` on a raw thread ends the process. Wrap each loop body, count failures as AdapterErrors.
+7. ✔ **Close frees native handles while still in use** (gs_usb `CloseCoreAsync`; PCAN/Kvaser/Vector ignore a failed `Join(2s)` and dispose anyway): drain in-flight sends and only free after the reader has really stopped (SafeHandle or a reader/writer gate).
+8. ✔ **BLF recordings that are not closed cleanly cannot be read** (`BlfLog.cs`): the header is all zeros until Dispose and up to 128 KiB stays in memory. Write a valid provisional header, flush a container about every second, and let the reader accept an unfinished file.
+9. **Shutdown order loses recordings** (`MainViewModel.DisposeAsync`, `LogPlaybackAdapter.CloseCoreAsync`): an exception closing the channel skips finishing the recorder. Dispose the recorder first and wrap each step; catch any fault of the replay task.
+10. ✔ **Script output queue is unbounded** (`ScriptsViewModel.Write`): `while (true) Print(x);` fills memory. Cap the queue and count dropped lines; trim the console in one step instead of `RemoveAt(0)` per line.
+11. ✔ **Bad MF4 files hang or kill the app** (`Mf4Log.cs`): DG/CG/DL chains and `cn_composition` are followed without a visited set; a self-link loops forever or overflows the stack. Track visited offsets, cap depth.
+12. **BLF reader on corrupt data**: unchecked `headerSize > objSize`, int overflow on `start + objSize`, unlimited allocation from length fields and unlimited inflate; one bad container silently drops the rest of the file and makes reading quadratic. Bound-check with long arithmetic, cap sizes, resync on the next `LOBJ`.
+13. Settings are not written safely (`AppSettings`, `transmit.json`): write to a temp file and replace; keep a `.bak` of an unreadable file instead of overwriting it with defaults; treat null lists as empty.
+
+Check against vendor headers before the first hardware test:
+
+14. **PLIN** `ErrRcvQueueEmpty = 1` (`PlinNative.cs`); PLinApi.h most likely has 3 (1 is errXmtQueueFull). Also confirm the packing of `TLINRcvMsg`. (header)
+15. **Vector CAN FD** opens the port with a 1 MiB receive queue (`VectorChannel.cs`); XL V4 most likely allows 8192–524288 bytes, so every FD open would fail. (header)
+16. PCAN read loop `continue`s on a bus-state status and can spin at 100 % CPU; PCAN enumeration throws when a device is plugged in between the two calls.
+
+Should fix:
+
+17. Scripts that never reach their first `await` (`while (true) {}`, `Delay(100).Wait()`) leave Run disabled until restart and keep a thread busy. Complete the start task from `End()` and don't tie the command to the script body. Compiled scripts are never unloaded (collectible load context per run).
+18. Seed-key DLLs are loaded at start from a user-writable folder with no isolation and a narrow exception filter; load each in its own collectible AssemblyLoadContext, catch everything per DLL.
+19. UDS P2 covers the whole multi-frame answer instead of the time to the first frame (long uploads time out).
+20. Opening a log races the UI timer, leaving wrong "Last (s)" times; `RebuildRows` and history refill after a DBC or filter change run on the UI thread; resuming after a long pause replays the whole backlog.
+21. Signal history keeps 50,000 samples per signal (800 KB each): a large DBC reaches gigabytes. Use a shared budget, or full history only for plotted signals. History is also keyed without the channel.
+22. MF4 writer puts everything in one DT block and the reader stops at 2 GiB and loads everything into memory: a one-hour full-load recording can't be opened. Roll DT blocks into a DL list and stream on read.
+23. `HardwareClock` only ever moves the offset earlier, so a slow device crystal drifts behind host time without limit (about 180 ms/h at −50 ppm).
+24. Bus status events fire once per dropped frame on the producer thread, sometimes under the virtual bus lock. Count with Interlocked and raise status changes coalesced.
+25. gs_usb: enumerate/open/send block the caller's thread (run on a worker); short control replies crash enumeration of all devices; echo slots are never freed after bus-off; one outstanding 200 ms read can lose FD frame parts at high load (overlapped reads).
+26. Vector: without init access the owner's FD mode and bitrate are not checked or shown; FD receive overflow is not counted; Classic ignores user segments. Kvaser timing assumes a 16 MHz clock.
+27. Network bridges: cannelloni spins on a persistent socket error; socketcand has no keepalive and the user is not told the link died.
+28. CANopen operations can't be stopped (add Stop); segmented SDO doesn't send an abort on errors and ignores the announced size. OBD ignores `7F xx 78`. J1939 transport has no T1–T3 timeouts or aborts, and a node that lost its claim keeps sending from FE.
+29. LDF files are read as UTF-8 only (use the DBC Windows-1252 fallback). MF4 start time ignores the local-time flag. Recorder writers leave the file locked when the final flush fails.
+30. Small UI items: Forget bridge stays enabled while connected; device refresh can run twice at once; closing during a connect leaves the device open; glyph buttons (↻ ✕ ↑ ↓) need automation names; ISO-TP STmin waits block a pool thread and ignore Stop; script ISO-TP flow control waits behind the script's send queue.
+
+Tests to add: the App project has no tests at all (view models, settings, trace rows); gs_usb has no channel-level tests (needs a device abstraction); no malformed-file tests for BLF and MF4 (link cycles, huge lengths, corrupt container, unfinished BLF); MF4 reading only tested on our own files (DZ, DL/HL, multiple groups, conversions); no drift test for `HardwareClock`; no tests for close-during-send, writer failure, or playback fault on close.
+
+## Feature backlog (2026-12-05)
+
+Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
+
+High value, moderate effort:
+
+| # | Feature | Why | Effort |
+|---|---|---|---|
+| F1 | Several channels open at once | Log powertrain and body together, gateways; the core already routes by channel | S–M |
+| F2 | Export decoded signals to CSV/MF4 | The usual hand-off to Excel, MATLAB, asammdf | S |
+| F3 | Logging triggers, pre-trigger ring buffer, file splitting by size/time | Long unattended runs, catching rare faults | M |
+| F4 | Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
+| F5 | Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
+| F6 | Save and edit DBC files; define a signal from the Per ID view | Reverse engineering, fixing vendor DBCs | M |
+| F7 | Headless command line: record, convert (asc→blf, mf4→csv), replay, run script | Bench PCs and CI; core, logging and scripting are already UI-free | M |
+| F8 | Test sequences with pass/fail and JUnit/HTML reports | Turns the tool into a test bench | M |
+| F9 | Bitrate auto-detect (listen-only at each standard rate) | Plugging into an unknown bus | S–M |
+| F10 | J1939 PGN/SPN names and FMI text without a DBC | DM1 rows today show bare numbers | M |
+| F11 | Graphics panels: gauges, numeric displays, XY plot | Live demos, vehicle tests | M |
+
+High value, large effort:
+
+| # | Feature | Why | Effort |
+|---|---|---|---|
+| F12 | ARXML, KCD and SYM import | Many OEM projects ship ARXML only; PCAN users have SYM | L |
+| F13 | XCP on CAN (and CCP) with A2L: DAQ measurement and calibration | The core of CANape, same users as flashing | XL |
+| F14 | DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
+| F15 | ODX/PDX, or a simpler DID/DTC text database | DIDs and DTCs by name instead of raw bytes | L |
+| F16 | More adapters: Intrepid (icsneo), Ixxat (VCI), ZLG | Broader hardware | M each |
+| F17 | Compare two logs: IDs and bits that differ | Key reverse-engineering workflow | M |
+
+Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
+
+Suggested order after Phase 7: F1 and F2 (cheap, the core is ready), then F3, F5, F6 for reverse-engineering users, then F7 and F8 for automation; F12 and F14 are the biggest professional gaps and F13 the biggest single item.
 
 ## Notes on adapters
 

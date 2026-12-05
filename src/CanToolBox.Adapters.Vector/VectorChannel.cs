@@ -40,6 +40,12 @@ public sealed class VectorChannel : BusChannelBase
     /// <summary>False when another application owns the channel's settings; the bitrate is then theirs.</summary>
     public bool HasInitAccess { get; }
 
+    /// <summary>The nominal bitrate the channel really runs at: the configured one, or the owner's when <see cref="HasInitAccess"/> is false (null if the driver did not say).</summary>
+    public int? ActualNominalBitrate { get; private init; }
+
+    /// <summary>The CAN FD data bitrate the channel really runs at; null for Classic CAN or when the driver did not say.</summary>
+    public int? ActualDataBitrate { get; private init; }
+
     internal static VectorChannel Open(ulong mask, DeviceInfo device, BusConfig config)
     {
         if (config.XlEnabled) throw new NotSupportedException("CAN XL on Vector interfaces is not supported yet.");
@@ -50,10 +56,14 @@ public sealed class VectorChannel : BusChannelBase
         int port = -1;
         try
         {
+            // The receive queue is in bytes for interface version 4 and must be a power of two from 8192 to 524288
+            // (vxlapi.h / XL Driver Library manual, xlOpenPort); for version 3 it is in events (a power of two).
             ulong permission = mask; // ask for init access
             VectorAdapter.Check(VectorNative.OpenPort(out port, VectorAdapter.ApplicationName, mask, ref permission,
-                v4 ? 1u << 20 : 1u << 14, v4 ? VectorNative.InterfaceVersionV4 : VectorNative.InterfaceVersionV3, VectorNative.BusTypeCan), "open the channel");
+                v4 ? 1u << 19 : 1u << 14, v4 ? VectorNative.InterfaceVersionV4 : VectorNative.InterfaceVersionV3, VectorNative.BusTypeCan), "open the channel");
             bool init = (permission & mask) != 0;
+            int? actualNominal = config.NominalBitrate;
+            int? actualData = config.FdEnabled ? config.DataBitrate : null;
 
             if (init)
             {
@@ -69,14 +79,33 @@ public sealed class VectorChannel : BusChannelBase
 
                 VectorAdapter.Check(VectorNative.CanSetChannelOutput(port, mask, config.ListenOnly ? VectorNative.OutputModeSilent : VectorNative.OutputModeNormal), "set the output mode");
             }
-            else if (config.ListenOnly)
+            else
             {
-                throw new IOException("Another application controls this channel, so it cannot be switched to listen-only.");
+                if (config.ListenOnly)
+                {
+                    throw new IOException("Another application controls this channel, so it cannot be switched to listen-only.");
+                }
+
+                VectorNative.ChannelConfig? owner = null;
+                try
+                {
+                    owner = VectorAdapter.ReadChannelsWithDriverOpen().FirstOrDefault(c => c.ChannelMask == mask);
+                }
+                catch (IOException)
+                {
+                    // Not readable: OwnerSettings decides whether that matters.
+                }
+
+                (actualNominal, actualData) = OwnerSettings(owner, config);
             }
 
             VectorAdapter.Check(VectorNative.CanSetChannelMode(port, mask, config.ReceiveOwnMessages ? 1 : 0, 0), "set transmit reporting");
             VectorAdapter.Check(VectorNative.SetNotification(port, out nint notify, 1), "set the receive event");
-            var channel = new VectorChannel(port, mask, v4, init, notify, device, config);
+            var channel = new VectorChannel(port, mask, v4, init, notify, device, config)
+            {
+                ActualNominalBitrate = actualNominal,
+                ActualDataBitrate = actualData,
+            };
             VectorAdapter.Check(VectorNative.ActivateChannel(port, mask, VectorNative.BusTypeCan, VectorNative.ActivateResetClock), "activate the channel");
             channel.UpdateStatus(s => s with { State = BusState.ErrorActive });
             channel._reader.Start();
@@ -88,6 +117,32 @@ public sealed class VectorChannel : BusChannelBase
             VectorNative.CloseDriver();
             throw;
         }
+    }
+
+    /// <summary>
+    /// Without init access the channel runs as its owner set it up. When CAN FD was asked for, that must be an FD
+    /// setup, which only the driver's channel list can confirm; the bitrates reported are the owner's.
+    /// </summary>
+    /// <exception cref="IOException">CAN FD was asked for and the owner runs the channel as Classic CAN, or it cannot be told.</exception>
+    internal static (int? Nominal, int? Data) OwnerSettings(VectorNative.ChannelConfig? owner, BusConfig config)
+    {
+        bool known = owner is { BusParamsType: VectorNative.BusTypeCan };
+        if (config.FdEnabled)
+        {
+            if (!known)
+            {
+                throw new IOException("Another application owns this channel and its CAN FD setting cannot be read, so CAN FD cannot be confirmed. Close that application, or open the channel as Classic CAN.");
+            }
+
+            if (!owner!.IsFd)
+            {
+                throw new IOException("Another application owns this channel and runs it as Classic CAN, so CAN FD cannot be used. Close that application, or open the channel as Classic CAN.");
+            }
+        }
+
+        int? nominal = known && owner!.Bitrate > 0 ? (int)owner.Bitrate : null;
+        int? data = known && owner!.IsFd && owner.DataBitrate > 0 ? (int)owner.DataBitrate : null;
+        return (nominal, data);
     }
 
     /// <summary>XLcanFdConf for a configuration. A Classic-only bus on an FD channel uses the nominal timing for both phases.</summary>
@@ -152,11 +207,17 @@ public sealed class VectorChannel : BusChannelBase
     protected override async ValueTask CloseCoreAsync()
     {
         _stop = true;
-        await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        bool joined = await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
         VectorNative.DeactivateChannel(_port, _mask);
-        VectorNative.ClosePort(_port);
-        VectorNative.CloseDriver();
-        _notify.Dispose();
+
+        // Closing the port also closes the notification event the reader waits on, and the port handle can be
+        // handed out again: when the reader or a send may still use them, leave them open rather than free them under it.
+        if (joined && SendsDrained)
+        {
+            VectorNative.ClosePort(_port);
+            VectorNative.CloseDriver();
+            _notify.Dispose();
+        }
     }
 
     private void ReadLoop()
@@ -164,16 +225,25 @@ public sealed class VectorChannel : BusChannelBase
         long nextChipPoll = 0;
         while (!_stop)
         {
-            _notify.WaitOne(100);
-            if (_stop) break;
-            if (_v4) DrainV4();
-            else DrainV3();
-
-            long now = Environment.TickCount64;
-            if (now >= nextChipPoll)
+            try
             {
-                nextChipPoll = now + ChipStatePollMs;
-                VectorNative.CanRequestChipState(_port, _mask); // answered by a chip-state event
+                _notify.WaitOne(100);
+                if (_stop) break;
+                if (_v4) DrainV4();
+                else DrainV3();
+
+                long now = Environment.TickCount64;
+                if (now >= nextChipPoll)
+                {
+                    nextChipPoll = now + ChipStatePollMs;
+                    VectorNative.CanRequestChipState(_port, _mask); // answered by a chip-state event
+                }
+            }
+            catch (Exception)
+            {
+                // Never let a bad event or a failing subscriber end the reader, and with it the process.
+                CountAdapterError();
+                Thread.Sleep(10);
             }
         }
     }
@@ -189,6 +259,8 @@ public sealed class VectorChannel : BusChannelBase
                 UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
                 return;
             }
+
+            if ((ev.FlagsChip & VectorNative.CanQueueOverflow) != 0) CountDroppedFrames(); // the driver lost events before this one
 
             switch (ev.Tag)
             {
@@ -224,7 +296,7 @@ public sealed class VectorChannel : BusChannelBase
                 continue;
             }
 
-            if ((ev.MsgFlags & VectorNative.MsgFlagOverrun) != 0) UpdateStatus(s => s with { DroppedFrames = s.DroppedFrames + 1 });
+            if ((ev.MsgFlags & VectorNative.MsgFlagOverrun) != 0) CountDroppedFrames();
             if (FromEvent(ev) is { } frame) Publish(Stamp(frame, ev.TimeStamp));
         }
     }

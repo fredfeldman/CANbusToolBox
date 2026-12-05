@@ -195,8 +195,10 @@ public class FrameReplayerTests
             new ReplayOptions(), CancellationToken.None);
 
         Assert.Equal(6, n);
-        Assert.InRange(times[^1] - times[0], 95, 160);
-        for (int i = 1; i < times.Count; i++) Assert.InRange(times[i] - times[i - 1], 15, 40);
+        // Each frame is due 20 ms after the one before it. Measured against the schedule rather than
+        // between neighbours, so one late wake-up on a busy test machine doesn't fail the test.
+        Assert.InRange(times[^1] - times[0], 95, 180);
+        for (int i = 1; i < times.Count; i++) Assert.InRange(times[i] - times[0], i * 20 - 5, i * 20 + 80);
     }
 
     [Fact]

@@ -99,14 +99,18 @@ public sealed class KvaserChannel : BusChannelBase
     protected override async ValueTask CloseCoreAsync()
     {
         _stop = true;
-        await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        bool joined = await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
+        bool release = joined && SendsDrained;
         lock (_lock)
         {
             KvaserNative.BusOff(_handle);
-            KvaserNative.Close(_handle); // also closes the event handle
+
+            // canClose also closes the event handle the reader waits on, and the handle number can be handed out
+            // again: when the reader or a send may still use them, leave them open rather than free them under it.
+            if (release) KvaserNative.Close(_handle);
         }
 
-        _received.Dispose();
+        if (release) _received.Dispose();
     }
 
     private void ReadLoop()
@@ -115,15 +119,24 @@ public sealed class KvaserChannel : BusChannelBase
         byte[] buffer = new byte[64];
         while (!_stop)
         {
-            _received.WaitOne(100);
-            if (_stop) break;
-            Drain(buffer);
-
-            long now = Environment.TickCount64;
-            if (now >= nextStatusPoll)
+            try
             {
-                nextStatusPoll = now + StatusPollMs;
-                PollStatus();
+                _received.WaitOne(100);
+                if (_stop) break;
+                Drain(buffer);
+
+                long now = Environment.TickCount64;
+                if (now >= nextStatusPoll)
+                {
+                    nextStatusPoll = now + StatusPollMs;
+                    PollStatus();
+                }
+            }
+            catch (Exception)
+            {
+                // Never let a bad message or a failing subscriber end the reader, and with it the process.
+                CountAdapterError();
+                Thread.Sleep(10);
             }
         }
     }
@@ -150,7 +163,7 @@ public sealed class KvaserChannel : BusChannelBase
                 return;
             }
 
-            if ((flags & KvaserNative.MsgErrOverrun) != 0) UpdateStatus(s => s with { DroppedFrames = s.DroppedFrames + 1 });
+            if ((flags & KvaserNative.MsgErrOverrun) != 0) CountDroppedFrames();
             CanFrame? frame = FromNative(id, dlc, flags, buffer);
             if (frame is null) continue;
             if (frame.Direction == FrameDirection.TxEcho && !Config.ReceiveOwnMessages) continue;

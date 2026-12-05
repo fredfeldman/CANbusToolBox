@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
 using System.IO.Compression;
 using System.Text;
 using CanToolBox.Core;
@@ -91,15 +92,19 @@ internal sealed class MdfBlock(string id, int linkCount, byte[] data)
 /// group (records carry a 1-byte record ID), timestamps are seconds since the start time in the header as
 /// 64-bit floats, and CAN data bytes are a fixed 64-byte array with <c>DataLength</c> giving the valid count.
 /// The file is marked unfinished while it is written, so a reader can still recover it after a crash.
-/// CAN XL frames and bare LIN headers are left out. The stream must be seekable.
+/// Records go to DT blocks of up to 64 MiB; once there is more than one, a DL list links them (rewritten each
+/// time a block is added, so the file stays readable at any point). CAN XL frames and bare LIN headers are
+/// left out. The stream must be seekable.
 /// </summary>
 public sealed class Mf4LogWriter : ILogWriter
 {
     private readonly Stream _stream;
     private readonly LogWriterOptions _options;
     private readonly Dictionary<Mf4Group.Kind, Mf4Group> _groups;
-    private readonly long _dataBlockPosition;
+    private readonly long _dataLinkPosition;
+    private readonly List<(long Position, long DataLength)> _closedBlocks = [];
     private readonly byte[] _record = new byte[1 + Mf4Group.MaxRecordSize];
+    private long _dataBlockPosition;
     private bool _disposed;
 
     public Mf4LogWriter(Stream stream, LogWriterOptions options)
@@ -144,6 +149,7 @@ public sealed class Mf4LogWriter : ILogWriter
         _dataBlockPosition = position;
         foreach (Mf4Group group in groups) group.Locate();
         dg.Links[2] = new MdfBlock("##DT", 0, []) { Position = _dataBlockPosition };
+        _dataLinkPosition = dg.Position + Mdf.HeaderSize + 2 * 8;
 
         _stream.Write(IdBlock(finished: false));
         foreach (MdfBlock block in blocks)
@@ -154,16 +160,15 @@ public sealed class Mf4LogWriter : ILogWriter
 
         Pad(_stream, _dataBlockPosition);
         _stream.Position = _dataBlockPosition;
-        Span<byte> dt = stackalloc byte[Mdf.HeaderSize];
-        dt.Clear();
-        "##DT"u8.CopyTo(dt);
-        BinaryPrimitives.WriteUInt64LittleEndian(dt[8..], Mdf.HeaderSize); // completed on close
-        _stream.Write(dt);
+        WriteOpenDataBlockHeader();
     }
 
     public long Written { get; private set; }
 
     public long Skipped { get; private set; }
+
+    /// <summary>The most record bytes one DT block holds before the next one is started.</summary>
+    internal long DataBlockLimit { get; set; } = 64L << 20;
 
     public void Write(CanFrame frame)
     {
@@ -182,6 +187,8 @@ public sealed class Mf4LogWriter : ILogWriter
         record[0] = group.RecordId;
         BinaryPrimitives.WriteDoubleLittleEndian(record[1..], _options.OffsetNs(frame) / 1e9);
         group.Encode(frame, record[(1 + Mf4Group.TimeSize)..]);
+        long inBlock = _stream.Position - _dataBlockPosition - Mdf.HeaderSize;
+        if (inBlock > 0 && inBlock + record.Length > DataBlockLimit) StartNextDataBlock();
         _stream.Write(record);
         group.Count++;
         Written++;
@@ -191,23 +198,74 @@ public sealed class Mf4LogWriter : ILogWriter
     {
         if (_disposed) return;
         _disposed = true;
-        long end = _stream.Position;
-        Span<byte> buffer = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt64LittleEndian(buffer, (ulong)(end - _dataBlockPosition));
-        _stream.Position = _dataBlockPosition + 8;
-        _stream.Write(buffer);
-        foreach (Mf4Group group in _groups.Values)
+        try
         {
-            BinaryPrimitives.WriteUInt64LittleEndian(buffer, (ulong)group.Count);
-            _stream.Position = group.CycleCountPosition;
-            _stream.Write(buffer);
+            long end = _stream.Position;
+            WriteUInt64At(_dataBlockPosition + 8, (ulong)(end - _dataBlockPosition));
+            foreach (Mf4Group group in _groups.Values) WriteUInt64At(group.CycleCountPosition, (ulong)group.Count);
+            _stream.Position = 0;
+            _stream.Write(IdBlock(finished: true));
+            _stream.Position = end;
+            _stream.Flush();
+        }
+        finally
+        {
+            _stream.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Closes the open DT block and starts another after a new DL list of all of them, then points the data group
+    /// at that list. Each step leaves a readable file: the data group links the new list only once it is complete.
+    /// </summary>
+    private void StartNextDataBlock()
+    {
+        long end = _stream.Position;
+        WriteUInt64At(_dataBlockPosition + 8, (ulong)(end - _dataBlockPosition));
+        _closedBlocks.Add((_dataBlockPosition, end - _dataBlockPosition - Mdf.HeaderSize));
+
+        long listPosition = (end + 7) / 8 * 8;
+        int count = _closedBlocks.Count + 1;
+        byte[] listData = new byte[8 + 8 * count];
+        BinaryPrimitives.WriteUInt32LittleEndian(listData.AsSpan(4), (uint)count); // flags 0: an offset per block
+        var list = new MdfBlock("##DL", 1 + count, listData) { Position = listPosition };
+        long nextBlock = listPosition + (list.Size + 7) / 8 * 8;
+        long offset = 0;
+        for (int i = 0; i < count; i++)
+        {
+            long position = i < _closedBlocks.Count ? _closedBlocks[i].Position : nextBlock;
+            list.Links[1 + i] = new MdfBlock("##DT", 0, []) { Position = position };
+            BinaryPrimitives.WriteInt64LittleEndian(listData.AsSpan(8 + 8 * i), offset);
+            if (i < _closedBlocks.Count) offset += _closedBlocks[i].DataLength;
         }
 
-        _stream.Position = 0;
-        _stream.Write(IdBlock(finished: true));
         _stream.Position = end;
-        _stream.Flush();
-        _stream.Dispose();
+        _stream.Write(new byte[listPosition - end]);
+        list.WriteTo(_stream);
+        _stream.Write(new byte[nextBlock - _stream.Position]);
+        _dataBlockPosition = nextBlock;
+        WriteOpenDataBlockHeader();
+        long recordsStart = _stream.Position;
+        WriteUInt64At(_dataLinkPosition, (ulong)listPosition);
+        _stream.Position = recordsStart;
+    }
+
+    /// <summary>A DT header at the current position whose length is just the header: it is completed when the block is closed.</summary>
+    private void WriteOpenDataBlockHeader()
+    {
+        Span<byte> dt = stackalloc byte[Mdf.HeaderSize];
+        dt.Clear();
+        "##DT"u8.CopyTo(dt);
+        BinaryPrimitives.WriteUInt64LittleEndian(dt[8..], Mdf.HeaderSize);
+        _stream.Write(dt);
+    }
+
+    private void WriteUInt64At(long position, ulong value)
+    {
+        Span<byte> buffer = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(buffer, value);
+        _stream.Position = position;
+        _stream.Write(buffer);
     }
 
     private static byte[] IdBlock(bool finished)
@@ -450,15 +508,35 @@ internal sealed class Mf4Group
 /// Reads MF4 bus logging: CAN_DataFrame, CAN_RemoteFrame, CAN_ErrorFrame and LIN_Frame groups (plus LIN error
 /// groups), sorted or unsorted, in DT, DZ (deflate, also transposed) or DL/HL lists, with data bytes either in
 /// the record or variable-length in an SD block or a VLSD channel group. Groups of other kinds are skipped.
+/// Records are streamed block by block, so files larger than memory (or 2 GiB) can be read; several data groups
+/// are merged by time. Broken links (loops, blocks outside the file) raise <see cref="InvalidDataException"/>.
 /// </summary>
 public sealed class Mf4LogReader : ILogReader
 {
+    /// <summary>How deep composed channels may nest.</summary>
+    private const int MaxCompositionDepth = 16;
+
+    /// <summary>Largest block read whole (anything but DT/SD/RD/DV data, which is streamed), and largest DZ contents.</summary>
+    private const int MaxBlockSize = 256 << 20;
+
+    /// <summary>Largest record or VLSD entry followed; anything bigger is taken as corruption.</summary>
+    private const int MaxRecordSize = 16 << 20;
+
+    /// <summary>Largest signal data (SD) chain, which is held in memory.</summary>
+    private const long MaxSignalDataSize = 1L << 30;
+
+    /// <summary>Frames of one data group held back to put slightly out-of-order records in time order.</summary>
+    private const int ReorderWindow = 1 << 16;
+
     private readonly Stream _stream;
 
+    /// <exception cref="InvalidDataException">The stream is not an MDF 4 file.</exception>
     public Mf4LogReader(Stream stream)
     {
+        ArgumentNullException.ThrowIfNull(stream);
         if (!stream.CanSeek) throw new ArgumentException("MF4 needs a seekable stream.", nameof(stream));
         _stream = stream;
+        if (stream.Length < Mdf.IdBlockSize) throw new InvalidDataException("This is not an MDF file.");
         Span<byte> id = stackalloc byte[Mdf.IdBlockSize];
         _stream.Position = 0;
         _stream.ReadExactly(id);
@@ -478,22 +556,34 @@ public sealed class Mf4LogReader : ILogReader
 
     public void Dispose() => _stream.Dispose();
 
+    /// <summary>
+    /// The frames in time order. The header and the data group chain are read straight away; records are read as
+    /// the result is enumerated. Each data group is taken to be in time order (records out of order by less than a
+    /// window of 65,536 frames are sorted), and the groups are merged.
+    /// </summary>
     public IEnumerable<CanFrame> ReadFrames()
     {
         Block hd = ReadBlock(Mdf.IdBlockSize);
         if (hd.Id != "##HD") throw new InvalidDataException("The MDF header block is missing.");
         StartTime = ReadStartTime(hd.Data);
 
-        var frames = new List<CanFrame>();
+        var dataGroups = new List<Block>();
+        var visited = new HashSet<long>();
         for (long dgAt = hd.Link(0); dgAt != 0;)
         {
+            Visit(visited, dgAt, "data group");
             Block dg = ReadBlock(dgAt);
-            frames.AddRange(ReadDataGroup(dg));
+            if (dg.Id != "##DG" || dg.Data.Length < 1) throw new InvalidDataException($"No data group at 0x{dgAt:X}.");
+            dataGroups.Add(dg);
             dgAt = dg.Link(0);
         }
 
-        // Each data group is in time order already; several need a merge. OrderBy keeps equal times in file order.
-        return frames.OrderBy(f => f.TimestampNs).ToList();
+        return Merge([.. dataGroups.Select(dg => InTimeOrder(ReadDataGroup(dg)))]);
+    }
+
+    private static void Visit(HashSet<long> visited, long at, string chain)
+    {
+        if (!visited.Add(at)) throw new InvalidDataException($"The {chain} chain loops back to 0x{at:X}.");
     }
 
     private static DateTimeOffset? ReadStartTime(byte[] hd)
@@ -501,8 +591,17 @@ public sealed class Mf4LogReader : ILogReader
         if (hd.Length < 13) return null;
         long ns = BinaryPrimitives.ReadInt64LittleEndian(hd);
         if (ns <= 0) return null;
-        var utc = new DateTimeOffset(DateTime.UnixEpoch.AddTicks(ns / 100), TimeSpan.Zero);
-        bool offsetsValid = (hd[12] & 0x02) != 0;
+        DateTime clock = DateTime.UnixEpoch.AddTicks(ns / 100);
+        byte flags = hd[12];
+        if ((flags & 0x01) != 0)
+        {
+            // Local time: the stamp is the wall clock where it was recorded, its time zone not stored. Take this machine's.
+            DateTime local = DateTime.SpecifyKind(clock, DateTimeKind.Unspecified);
+            return new DateTimeOffset(local, TimeZoneInfo.Local.GetUtcOffset(local));
+        }
+
+        var utc = new DateTimeOffset(clock, TimeSpan.Zero);
+        bool offsetsValid = (flags & 0x02) != 0;
         if (!offsetsValid) return utc.ToLocalTime();
         int minutes = BinaryPrimitives.ReadInt16LittleEndian(hd.AsSpan(8)) + BinaryPrimitives.ReadInt16LittleEndian(hd.AsSpan(10));
         return minutes is > -900 and < 900 ? utc.ToOffset(TimeSpan.FromMinutes(minutes)) : utc;
@@ -511,60 +610,123 @@ public sealed class Mf4LogReader : ILogReader
     private IEnumerable<CanFrame> ReadDataGroup(Block dg)
     {
         int recordIdSize = dg.Data[0];
+        if (recordIdSize is not (0 or 1 or 2 or 4 or 8)) throw new InvalidDataException($"A data group has {recordIdSize}-byte record IDs.");
         var groups = new List<GroupReader>();
+        var visited = new HashSet<long>();
         for (long cgAt = dg.Link(1); cgAt != 0;)
         {
+            Visit(visited, cgAt, "channel group");
             Block cg = ReadBlock(cgAt);
+            if (cg.Id != "##CG" || cg.Data.Length < 32) throw new InvalidDataException($"No channel group at 0x{cgAt:X}.");
             groups.Add(new GroupReader(this, cg));
             cgAt = cg.Link(0);
         }
 
-        byte[] data = ReadDataChain(dg.Link(2));
-        var byRecordId = groups.ToDictionary(g => g.RecordId);
+        List<Segment> data = DataSegments(dg.Link(2));
+        var byRecordId = new Dictionary<ulong, GroupReader>();
+        foreach (GroupReader group in groups) byRecordId.TryAdd(group.RecordId, group);
         foreach (GroupReader group in groups) group.Bind(byRecordId);
-        var result = new List<CanFrame>();
 
-        // VLSD groups first: their records hold the bytes other groups point at by offset.
         if (recordIdSize == 0)
         {
             GroupReader? only = groups.FirstOrDefault();
-            if (only is null || only.IsVlsd) return result;
-            for (int pos = 0; pos + only.RecordSize <= data.Length; pos += only.RecordSize)
+            if (only is null || only.IsVlsd || only.RecordSize <= 0) yield break;
+            var records = new ChainReader(this, data);
+            while (records.Fill(only.RecordSize))
             {
-                if (only.Decode(data.AsSpan(pos, only.RecordSize)) is CanFrame f) result.Add(f);
+                CanFrame? f = only.Decode(records.Buffer.AsSpan(records.Offset, only.RecordSize));
+                records.Skip(only.RecordSize);
+                if (f is not null) yield return f;
             }
 
-            return result;
+            yield break;
         }
 
-        var fixedRecords = new List<(GroupReader Group, int Offset)>();
-        for (int pos = 0; pos + recordIdSize <= data.Length;)
+        // VLSD records hold the bytes other records point at by offset, maybe further on: collect them in a first pass.
+        if (groups.Any(g => g.IsVlsd))
         {
-            ulong id = ReadUInt(data.AsSpan(pos, recordIdSize));
-            pos += recordIdSize;
-            if (!byRecordId.TryGetValue(id, out GroupReader? group)) break; // unknown record: the layout cannot be followed further
-            if (group.IsVlsd)
+            var pass = new ChainReader(this, data);
+            while (NextRecord(pass, recordIdSize, byRecordId, out GroupReader? group, out int length))
             {
-                if (pos + 4 > data.Length) break;
-                int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(data.AsSpan(pos));
-                if (pos + 4 + length > data.Length) break;
-                group.AddVlsd(data.AsSpan(pos, 4 + length));
-                pos += 4 + length;
-            }
-            else
-            {
-                if (pos + group.RecordSize > data.Length) break;
-                fixedRecords.Add((group, pos));
-                pos += group.RecordSize;
+                if (group.IsVlsd) group.AddVlsd(pass.Buffer.AsSpan(pass.Offset + recordIdSize, length - recordIdSize));
+                pass.Skip(length);
             }
         }
 
-        foreach ((GroupReader group, int offset) in fixedRecords)
+        var reader = new ChainReader(this, data);
+        while (NextRecord(reader, recordIdSize, byRecordId, out GroupReader? group, out int length))
         {
-            if (group.Decode(data.AsSpan(offset, group.RecordSize)) is CanFrame f) result.Add(f);
+            CanFrame? f = group.IsVlsd ? null : group.Decode(reader.Buffer.AsSpan(reader.Offset + recordIdSize, group.RecordSize));
+            reader.Skip(length);
+            if (f is not null) yield return f;
+        }
+    }
+
+    /// <summary>
+    /// Makes the next whole record (ID included) available at the reader's offset. False at the end of the data,
+    /// at a record cut short, or at an unknown record ID (the layout cannot be followed further).
+    /// </summary>
+    private static bool NextRecord(ChainReader reader, int idSize, Dictionary<ulong, GroupReader> groups, [NotNullWhen(true)] out GroupReader? group, out int length)
+    {
+        length = 0;
+        group = null;
+        if (!reader.Fill(idSize)) return false;
+        ulong id = ReadUInt(reader.Buffer.AsSpan(reader.Offset, idSize));
+        if (!groups.TryGetValue(id, out group)) return false;
+        if (group.IsVlsd)
+        {
+            if (!reader.Fill(idSize + 4)) return false;
+            uint size = BinaryPrimitives.ReadUInt32LittleEndian(reader.Buffer.AsSpan(reader.Offset + idSize));
+            if (size > MaxRecordSize) return false;
+            length = idSize + 4 + (int)size;
+        }
+        else
+        {
+            length = idSize + group.RecordSize;
         }
 
-        return result;
+        return reader.Fill(length);
+    }
+
+    /// <summary>Sorts frames that are out of order by less than <see cref="ReorderWindow"/> frames; equal times keep their order.</summary>
+    private static IEnumerable<CanFrame> InTimeOrder(IEnumerable<CanFrame> frames)
+    {
+        var window = new PriorityQueue<CanFrame, (long TimeNs, long Sequence)>();
+        long sequence = 0;
+        foreach (CanFrame f in frames)
+        {
+            window.Enqueue(f, (f.TimestampNs, sequence++));
+            if (window.Count > ReorderWindow) yield return window.Dequeue();
+        }
+
+        while (window.Count > 0) yield return window.Dequeue();
+    }
+
+    /// <summary>Merges time-ordered sequences; on equal times the earlier sequence goes first.</summary>
+    private static IEnumerable<CanFrame> Merge(List<IEnumerable<CanFrame>> sources)
+    {
+        var enumerators = new List<IEnumerator<CanFrame>>(sources.Count);
+        try
+        {
+            var heads = new PriorityQueue<int, (long TimeNs, int Source)>();
+            for (int i = 0; i < sources.Count; i++)
+            {
+                IEnumerator<CanFrame> e = sources[i].GetEnumerator();
+                enumerators.Add(e);
+                if (e.MoveNext()) heads.Enqueue(i, (e.Current.TimestampNs, i));
+            }
+
+            while (heads.TryDequeue(out int i, out _))
+            {
+                IEnumerator<CanFrame> e = enumerators[i];
+                yield return e.Current;
+                if (e.MoveNext()) heads.Enqueue(i, (e.Current.TimestampNs, i));
+            }
+        }
+        finally
+        {
+            foreach (IEnumerator<CanFrame> e in enumerators) e.Dispose();
+        }
     }
 
     private static ulong ReadUInt(ReadOnlySpan<byte> bytes)
@@ -574,80 +736,120 @@ public sealed class Mf4LogReader : ILogReader
         return v;
     }
 
-    /// <summary>The bytes of a data link: DT/SD/RD, DZ, DL list or HL header, concatenated.</summary>
+    /// <summary>The bytes of a data link (DT/SD/RD, DZ, DL list or HL header) read whole; used for signal data.</summary>
     internal byte[] ReadDataChain(long at)
     {
-        if (at == 0) return [];
+        var reader = new ChainReader(this, DataSegments(at));
         using var all = new MemoryStream();
-        AppendData(at, all);
+        byte[] chunk = new byte[1 << 16];
+        int n;
+        while ((n = reader.ReadRaw(chunk)) > 0)
+        {
+            if (all.Length + n > MaxSignalDataSize) throw new InvalidDataException("The signal data is too large to read.");
+            all.Write(chunk, 0, n);
+        }
+
         return all.ToArray();
     }
 
-    private void AppendData(long at, MemoryStream output)
+    /// <summary>Where the bytes of a data link are: stretches of the file, and DZ blocks to inflate.</summary>
+    private List<Segment> DataSegments(long at)
     {
-        Block block = ReadBlock(at);
-        switch (block.Id)
+        var segments = new List<Segment>();
+        if (at == 0) return segments;
+        BlockHeader header = ReadHeader(at);
+        switch (header.Id)
         {
-            case "##DT" or "##SD" or "##RD" or "##DV":
-                output.Write(block.Data);
-                break;
-            case "##DZ":
-                output.Write(Inflate(block.Data));
-                break;
             case "##HL":
-                for (long dl = block.Link(0); dl != 0;)
-                {
-                    dl = AppendList(dl, output);
-                }
-
+                AddList(ReadBlock(at).Link(0), segments);
                 break;
             case "##DL":
-                for (long dl = at; dl != 0;)
-                {
-                    dl = AppendList(dl, output);
-                }
-
+                AddList(at, segments);
                 break;
             default:
-                throw new InvalidDataException($"Unexpected {block.Id} block where data was expected.");
+                AddData(at, header, segments);
+                break;
+        }
+
+        return segments;
+    }
+
+    private void AddList(long at, List<Segment> into)
+    {
+        var visited = new HashSet<long>();
+        for (long dl = at; dl != 0;)
+        {
+            Visit(visited, dl, "data list");
+            Block list = ReadBlock(dl);
+            if (list.Id != "##DL") throw new InvalidDataException($"Unexpected {list.Id} block at 0x{dl:X} where a data list was expected.");
+            for (int i = 1; i < list.LinkCount; i++)
+            {
+                long item = list.Link(i);
+                if (item != 0) AddData(item, ReadHeader(item), into);
+            }
+
+            dl = list.Link(0);
         }
     }
 
-    private long AppendList(long at, MemoryStream output)
+    private static void AddData(long at, BlockHeader header, List<Segment> into)
     {
-        Block dl = ReadBlock(at);
-        for (int i = 1; i < dl.LinkCount; i++)
+        switch (header.Id)
         {
-            long item = dl.Link(i);
-            if (item != 0) AppendData(item, output);
+            case "##DT" or "##SD" or "##RD" or "##DV":
+                long linkBytes = 8 * header.LinkCount;
+                into.Add(new Segment(at + Mdf.HeaderSize + linkBytes, header.Length - Mdf.HeaderSize - linkBytes, Compressed: false));
+                break;
+            case "##DZ":
+                into.Add(new Segment(at, 0, Compressed: true));
+                break;
+            default:
+                throw new InvalidDataException($"Unexpected {header.Id} block where data was expected.");
         }
+    }
 
-        return dl.Link(0);
+    private byte[] Inflate(long at)
+    {
+        Block dz = ReadBlock(at);
+        if (dz.Id != "##DZ") throw new InvalidDataException($"No DZ block at 0x{at:X}.");
+        return Inflate(dz.Data);
     }
 
     /// <summary>A DZ block: original block type, zip type (0 deflate, 1 transposition + deflate), parameter, sizes, data.</summary>
     private static byte[] Inflate(byte[] dz)
     {
+        if (dz.Length < 24) throw new InvalidDataException("A DZ block is too short.");
         byte zipType = dz[2];
         uint parameter = BinaryPrimitives.ReadUInt32LittleEndian(dz.AsSpan(4));
-        long originalSize = (long)BinaryPrimitives.ReadUInt64LittleEndian(dz.AsSpan(8));
-        long compressedSize = (long)BinaryPrimitives.ReadUInt64LittleEndian(dz.AsSpan(16));
-        using var input = new MemoryStream(dz, 24, (int)Math.Min(compressedSize, dz.Length - 24));
-        using var zlib = new ZLibStream(input, CompressionMode.Decompress);
-        byte[] plain = new byte[originalSize];
-        zlib.ReadExactly(plain);
-        if (zipType != 1 || parameter <= 1) return plain;
+        ulong originalSize = BinaryPrimitives.ReadUInt64LittleEndian(dz.AsSpan(8));
+        ulong compressedSize = BinaryPrimitives.ReadUInt64LittleEndian(dz.AsSpan(16));
+        if (originalSize > MaxBlockSize) throw new InvalidDataException($"A DZ block claims {originalSize} bytes; more than this reader accepts.");
+        int size = (int)originalSize;
+        int available = (int)Math.Min(compressedSize, (ulong)(dz.Length - 24));
+        byte[] plain = new byte[size];
+        try
+        {
+            using var input = new MemoryStream(dz, 24, available);
+            using var zlib = new ZLibStream(input, CompressionMode.Decompress);
+            zlib.ReadExactly(plain);
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new InvalidDataException("A DZ block holds less data than it says.", ex);
+        }
+
+        if (zipType != 1 || parameter <= 1 || parameter > (uint)size) return plain;
 
         // Transposed: the bytes of each column of 'parameter'-byte records were stored one after another.
         int columns = (int)parameter;
-        int rows = (int)(originalSize / columns);
-        byte[] result = new byte[originalSize];
+        int rows = size / columns;
+        byte[] result = new byte[size];
         for (int c = 0; c < columns; c++)
         {
             for (int r = 0; r < rows; r++) result[r * columns + c] = plain[c * rows + r];
         }
 
-        Array.Copy(plain, rows * columns, result, rows * columns, originalSize - rows * columns);
+        Array.Copy(plain, rows * columns, result, rows * columns, size - rows * columns);
         return result;
     }
 
@@ -659,9 +861,10 @@ public sealed class Mf4LogReader : ILogReader
         return Encoding.UTF8.GetString(block.Data, 0, end < 0 ? block.Data.Length : end).Trim();
     }
 
-    internal Block ReadBlock(long at)
+    /// <summary>A block's header, its length and link count checked against the file. The stream is left after the header.</summary>
+    private BlockHeader ReadHeader(long at)
     {
-        if (at <= 0 || at + Mdf.HeaderSize > _stream.Length) throw new InvalidDataException($"Link to 0x{at:X} points outside the file.");
+        if (at <= 0 || at > _stream.Length - Mdf.HeaderSize) throw new InvalidDataException($"Link to 0x{at:X} points outside the file.");
         Span<byte> header = stackalloc byte[Mdf.HeaderSize];
         _stream.Position = at;
         _stream.ReadExactly(header);
@@ -670,15 +873,101 @@ public sealed class Mf4LogReader : ILogReader
         long length = (long)BinaryPrimitives.ReadUInt64LittleEndian(header[8..]);
         long linkCount = (long)BinaryPrimitives.ReadUInt64LittleEndian(header[16..]);
 
-        // An unfinished file may still say its last DT block is empty; take what is there.
-        if (id == "##DT" && Unfinished) length = Math.Max(length, _stream.Length - at);
+        // In an unfinished file the DT block still being written says it is only a header; it runs to the end of the file.
+        if (id == "##DT" && Unfinished && length == Mdf.HeaderSize) length = _stream.Length - at;
         length = Math.Min(length, _stream.Length - at);
-        if (length < Mdf.HeaderSize + linkCount * 8 || length > int.MaxValue) throw new InvalidDataException($"Bad {id} block at 0x{at:X}.");
-        byte[] body = new byte[length - Mdf.HeaderSize];
+        if (length < Mdf.HeaderSize || linkCount < 0 || linkCount > (length - Mdf.HeaderSize) / 8) throw new InvalidDataException($"Bad {id} block at 0x{at:X}.");
+        return new BlockHeader(id, length, linkCount);
+    }
+
+    internal Block ReadBlock(long at)
+    {
+        BlockHeader header = ReadHeader(at);
+        if (header.Length > MaxBlockSize) throw new InvalidDataException($"The {header.Id} block at 0x{at:X} is too large.");
+        byte[] body = new byte[header.Length - Mdf.HeaderSize];
         _stream.ReadExactly(body);
-        long[] links = new long[linkCount];
-        for (int i = 0; i < linkCount; i++) links[i] = BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(i * 8));
-        return new Block(id, links, body[(int)(linkCount * 8)..]);
+        long[] links = new long[header.LinkCount];
+        for (int i = 0; i < links.Length; i++) links[i] = BinaryPrimitives.ReadInt64LittleEndian(body.AsSpan(i * 8));
+        return new Block(header.Id, links, body[(int)(header.LinkCount * 8)..]);
+    }
+
+    private readonly record struct BlockHeader(string Id, long Length, long LinkCount);
+
+    /// <summary>Record bytes: <c>Length</c> bytes of the file at <c>Position</c>, or (compressed) the DZ block at <c>Position</c>.</summary>
+    private readonly record struct Segment(long Position, long Length, bool Compressed);
+
+    /// <summary>Reads the bytes of a data chain front to back, holding no more than a buffer, a record and one inflated DZ block.</summary>
+    private sealed class ChainReader(Mf4LogReader owner, List<Segment> segments)
+    {
+        private byte[] _buffer = new byte[1 << 16];
+        private int _offset;
+        private int _length;
+        private int _segment;
+        private long _segmentRead;
+        private byte[]? _inflated;
+
+        public byte[] Buffer => _buffer;
+
+        public int Offset => _offset;
+
+        /// <summary>Makes <paramref name="count"/> bytes available at <see cref="Offset"/>; false when the data ends first.</summary>
+        public bool Fill(int count)
+        {
+            if (_length - _offset >= count) return true;
+            if (_offset > 0)
+            {
+                _buffer.AsSpan(_offset, _length - _offset).CopyTo(_buffer);
+                _length -= _offset;
+                _offset = 0;
+            }
+
+            if (count > _buffer.Length) Array.Resize(ref _buffer, Math.Max(count, _buffer.Length * 2));
+            while (_length < count)
+            {
+                int n = ReadRaw(_buffer.AsSpan(_length));
+                if (n == 0) return false;
+                _length += n;
+            }
+
+            return true;
+        }
+
+        public void Skip(int count) => _offset += count;
+
+        /// <summary>Reads past the buffer, straight from the blocks; do not mix with <see cref="Fill"/>.</summary>
+        public int ReadRaw(Span<byte> into)
+        {
+            while (_segment < segments.Count)
+            {
+                Segment s = segments[_segment];
+                if (s.Compressed) _inflated ??= owner.Inflate(s.Position);
+                long left = (s.Compressed ? _inflated!.Length : s.Length) - _segmentRead;
+                if (left > 0 && into.Length > 0)
+                {
+                    int n = (int)Math.Min(left, into.Length);
+                    if (s.Compressed)
+                    {
+                        _inflated.AsSpan((int)_segmentRead, n).CopyTo(into);
+                    }
+                    else
+                    {
+                        owner._stream.Position = s.Position + _segmentRead;
+                        n = owner._stream.Read(into[..n]);
+                        if (n == 0) return 0;
+                    }
+
+                    _segmentRead += n;
+                    return n;
+                }
+
+                if (into.Length == 0) return 0;
+                _segment++;
+                _segmentRead = 0;
+                _inflated = null;
+            }
+
+            return 0;
+        }
     }
 
     internal sealed record Block(string Id, long[] Links, byte[] Data)
@@ -759,7 +1048,9 @@ public sealed class Mf4LogReader : ILogReader
             IsVlsd = (flags & Mdf.VlsdGroup) != 0;
             uint dataBytes = BinaryPrimitives.ReadUInt32LittleEndian(cg.Data.AsSpan(24));
             uint invalBytes = BinaryPrimitives.ReadUInt32LittleEndian(cg.Data.AsSpan(28));
-            RecordSize = (int)(dataBytes + invalBytes);
+            long recordSize = (long)dataBytes + invalBytes;
+            if (recordSize > MaxRecordSize) throw new InvalidDataException($"A channel group has {recordSize}-byte records.");
+            RecordSize = (int)recordSize;
             if (IsVlsd)
             {
                 _vlsdStream = new MemoryStream();
@@ -769,7 +1060,7 @@ public sealed class Mf4LogReader : ILogReader
 
             // The frame type comes from the channel names (CAN_DataFrame.ID …); the acquisition name is only a fallback.
             string? fromChannels = null;
-            foreach (Channel channel in ReadChannels(cg.Link(1)))
+            foreach (Channel channel in ReadChannels(cg.Link(1), [], 0))
             {
                 if (channel.Type is Mdf.Master or Mdf.VirtualMaster && _time is null)
                 {
@@ -793,7 +1084,7 @@ public sealed class Mf4LogReader : ILogReader
             if (_byName.TryGetValue("DataBytes", out Channel? bytes) && bytes.Type == Mdf.VariableLength && bytes.DataLink != 0)
             {
                 Block target = reader.ReadBlock(bytes.DataLink);
-                if (target.Id == "##CG") VlsdRecordId = BinaryPrimitives.ReadUInt64LittleEndian(target.Data);
+                if (target.Id == "##CG" && target.Data.Length >= 8) VlsdRecordId = BinaryPrimitives.ReadUInt64LittleEndian(target.Data);
             }
         }
 
@@ -810,22 +1101,32 @@ public sealed class Mf4LogReader : ILogReader
 
         public byte[]? VlsdAt(ulong offset)
         {
-            if (_vlsdStream is null || (long)offset + 4 > _vlsdStream.Length) return null;
+            if (_vlsdStream is null) return null;
             byte[] buffer = _vlsdStream.GetBuffer();
-            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan((int)offset));
-            if ((long)offset + 4 + length > _vlsdStream.Length) return null;
-            return buffer.AsSpan((int)offset + 4, length).ToArray();
+            return LengthPrefixedAt(buffer.AsSpan(0, (int)_vlsdStream.Length), offset);
+        }
+
+        /// <summary>The bytes after the 32-bit length at <paramref name="offset"/>, or null when they are not all there.</summary>
+        private static byte[]? LengthPrefixedAt(ReadOnlySpan<byte> data, ulong offset)
+        {
+            if (offset > (ulong)data.Length || (ulong)data.Length - offset < 4) return null;
+            uint length = BinaryPrimitives.ReadUInt32LittleEndian(data[(int)offset..]);
+            if (length > (ulong)data.Length - offset - 4) return null;
+            return data.Slice((int)offset + 4, (int)length).ToArray();
         }
 
         private static bool IsFrameTypeName(string name) =>
             name.StartsWith("CAN_", StringComparison.Ordinal) || name.StartsWith("CANFD_", StringComparison.Ordinal) || name.StartsWith("LIN_", StringComparison.Ordinal);
 
-        private IEnumerable<Channel> ReadChannels(long at)
+        /// <summary>The channels from <paramref name="at"/> on, composed children after their parent. Every CN is read once.</summary>
+        private IEnumerable<Channel> ReadChannels(long at, HashSet<long> visited, int depth)
         {
+            if (depth > MaxCompositionDepth) throw new InvalidDataException($"Composed channels nest deeper than {MaxCompositionDepth} levels.");
             for (long cnAt = at; cnAt != 0;)
             {
+                Visit(visited, cnAt, "channel");
                 Block cn = _reader.ReadBlock(cnAt);
-                yield return ToChannel(cn);
+                yield return ToChannel(cnAt, cn);
                 // Composed channels: the children follow the composition link.
                 long composition = cn.Link(1);
                 if (composition != 0)
@@ -833,7 +1134,7 @@ public sealed class Mf4LogReader : ILogReader
                     Block child = _reader.ReadBlock(composition);
                     if (child.Id == "##CN")
                     {
-                        foreach (Channel c in ReadChannels(composition)) yield return c;
+                        foreach (Channel c in ReadChannels(composition, visited, depth + 1)) yield return c;
                     }
                 }
 
@@ -841,9 +1142,10 @@ public sealed class Mf4LogReader : ILogReader
             }
         }
 
-        private Channel ToChannel(Block cn)
+        private Channel ToChannel(long at, Block cn)
         {
             byte[] d = cn.Data;
+            if (cn.Id != "##CN" || d.Length < 12) throw new InvalidDataException($"No channel at 0x{at:X}.");
             string name = _reader.ReadText(cn.Link(2));
             (double? offset, double? factor) = ReadLinearConversion(cn.Link(4));
             return new Channel(name, d[0], d[2], (int)BinaryPrimitives.ReadUInt32LittleEndian(d.AsSpan(4)), d[3],
@@ -891,9 +1193,7 @@ public sealed class Mf4LogReader : ILogReader
                 _sdCache[link] = sd;
             }
 
-            if ((long)offset + 4 > sd.Length) return null;
-            int length = (int)BinaryPrimitives.ReadUInt32LittleEndian(sd.AsSpan((int)offset));
-            return (long)offset + 4 + length > sd.Length ? null : sd.AsSpan((int)offset + 4, length).ToArray();
+            return LengthPrefixedAt(sd, offset);
         }
 
         public void Bind(IReadOnlyDictionary<ulong, GroupReader> groups)
@@ -904,18 +1204,21 @@ public sealed class Mf4LogReader : ILogReader
         public CanFrame? Decode(ReadOnlySpan<byte> record)
         {
             if (_time is null || _name.Length == 0) return null;
-            double seconds = _time.ReadNumber(record);
-            if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return null;
-            int channel = (int)Get("BusChannel", record, 1);
-            FrameDirection dir = Get("Dir", record) != 0 ? FrameDirection.TxEcho : FrameDirection.Rx;
+            double seconds;
+            int channel;
+            FrameDirection dir;
             CanFrame? frame;
             try
             {
+                seconds = _time.ReadNumber(record);
+                if (double.IsNaN(seconds) || double.IsInfinity(seconds)) return null;
+                channel = (int)Get("BusChannel", record, 1);
+                dir = Get("Dir", record) != 0 ? FrameDirection.TxEcho : FrameDirection.Rx;
                 frame = Build(record);
             }
             catch (ArgumentException)
             {
-                return null; // a record with impossible values
+                return null; // a record with impossible values, or channels that lie outside it
             }
 
             return frame is null ? null : frame with

@@ -63,14 +63,21 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
 
     private readonly CancellationTokenSource _cts = new();
     private readonly ConcurrentDictionary<DbcMessage, CanFrame> _latest = new();
+
+    // Bulk traffic from Send(); protocol clients (ISO-TP flow control, UDS, OBD) use _urgentSends, which goes first.
     private readonly Channel<(CanFrame Frame, TaskCompletionSource? Done)> _sends =
-        Channel.CreateBounded<(CanFrame, TaskCompletionSource?)>(new BoundedChannelOptions(MaxQueuedSends) { SingleReader = true });
+        Channel.CreateBounded<(CanFrame, TaskCompletionSource?)>(new BoundedChannelOptions(MaxQueuedSends));
+    private readonly Channel<(CanFrame Frame, TaskCompletionSource? Done)> _urgentSends =
+        Channel.CreateUnbounded<(CanFrame, TaskCompletionSource?)>();
     private readonly bool _interactive;
     private volatile Handler[] _handlers = [];
     private volatile IFrameSink[] _sinks = [];
     private readonly List<IDisposable> _owned = [];
+    private readonly HashSet<TaskCompletionSource> _waiting = [];
     private volatile ScriptRunState _state;
     private RoslynScriptState? _replState;
+    private ScriptAssemblyContext? _assemblies;
+    private bool _clientsClosed;
     private bool _bodyDone;
     private bool _started;
     private int _queuedFrames;
@@ -114,6 +121,9 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
 
     internal ScriptLoop Loop { get; }
 
+    /// <summary>The script's code was loaded into its own collectible context (unloaded on Dispose).</summary>
+    internal bool IsCollectible => _assemblies is not null;
+
     internal ScriptApi Api { get; }
 
     internal CancellationToken Stopping => _cts.Token;
@@ -139,16 +149,19 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         State = ScriptRunState.Compiling;
         Script<object> script;
         ImmutableArray<Diagnostic> diagnostics;
+        ScriptAssemblyContext? assemblies = null;
         try
         {
-            (script, diagnostics) = await Task.Run(() =>
+            (script, diagnostics, assemblies) = await Task.Run(() =>
             {
                 Script<object> s = CSharpScript.Create(code, Options(Name), typeof(ScriptApi));
-                return (s, s.Compile(_cts.Token));
+                ImmutableArray<Diagnostic> d = s.Compile(_cts.Token);
+                return (s, d, Errors(d).Count == 0 ? ScriptAssemblyContext.TryLoad(s, Name, _cts.Token) : null);
             });
         }
         catch (OperationCanceledException)
         {
+            assemblies?.Unload();
             State = ScriptRunState.Stopped;
             return false;
         }
@@ -156,13 +169,30 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         IReadOnlyList<string> errors = Errors(diagnostics);
         if (errors.Count > 0 || _cts.IsCancellationRequested)
         {
+            assemblies?.Unload();
             foreach (string e in errors) Write(ScriptOutputKind.Error, e);
             State = _cts.IsCancellationRequested ? ScriptRunState.Stopped : ScriptRunState.Failed;
             return false;
         }
 
-        ScriptRunner<object> run = script.CreateDelegate(_cts.Token);
+        // Loaded into a collectible context, the script's code is unloaded once the runner is disposed;
+        // Roslyn's own loader (the fallback) keeps every compiled script until the app closes.
+        _assemblies = assemblies;
+        Func<Task<object>> start;
+        if (assemblies is not null)
+        {
+            start = () => assemblies.Run(Api);
+        }
+        else
+        {
+            ScriptRunner<object> run = script.CreateDelegate(_cts.Token);
+            start = () => run(Api, _cts.Token);
+        }
+
+        // Completed once the code reaches its first await, or when the script ends or is stopped before that
+        // (a script that never awaits must not leave the caller waiting).
         var begun = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_waiting) _waiting.Add(begun);
         StartLoop();
         Write(ScriptOutputKind.Info, "Started");
         Loop.Post(
@@ -170,7 +200,7 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
             {
                 try
                 {
-                    Task<object> body = run(Api, _cts.Token);
+                    Task<object> body = start();
                     begun.TrySetResult();
                     await body;
                     _bodyDone = true;
@@ -188,7 +218,9 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
                 }
             },
             null);
+        if (!IsRunning) begun.TrySetResult(); // stopped while starting
         await begun.Task;
+        lock (_waiting) _waiting.Remove(begun);
         return true;
     }
 
@@ -202,7 +234,11 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
             StartLoop();
         }
 
-        var done = new TaskCompletionSource();
+        // Also completed when the session is reset, so code that never returns does not keep the caller waiting.
+        if (!IsRunning) return Task.CompletedTask; // reset
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lock (_waiting) _waiting.Add(done);
+        _ = done.Task.ContinueWith(_ => { lock (_waiting) _waiting.Remove(done); }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         Loop.Post(
             async _ =>
             {
@@ -241,6 +277,8 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         End(ScriptRunState.Stopped, null, flushSends: false);
         _cts.Cancel();
         Loop.Dispose();
+        _assemblies?.Unload();
+        _assemblies = null;
     }
 
     public void OnFrame(CanFrame frame)
@@ -285,19 +323,34 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
     }
 
     /// <summary>A protocol client the script opened: it gets every frame and is disposed when the script ends.</summary>
+    /// <remarks>Throws, after disposing <paramref name="client"/>, when the script has already ended.</remarks>
     internal T Attach<T>(T client)
         where T : IFrameSink, IDisposable
     {
-        lock (_owned) _owned.Add(client);
-        _sinks = [.. _sinks, client];
-        return client;
+        lock (_owned)
+        {
+            if (!_clientsClosed && IsRunning)
+            {
+                _owned.Add(client);
+                _sinks = [.. _sinks, client];
+                return client;
+            }
+        }
+
+        client.Dispose();
+        throw new InvalidOperationException("The script has ended; it cannot open a connection any more.");
     }
 
-    /// <summary>Sends for protocol clients: through the script's send queue, finishing once the adapter took the frame.</summary>
+    /// <summary>
+    /// Sends for protocol clients, finishing once the adapter took the frame. These go ahead of frames queued
+    /// with Send(), so ISO-TP flow control and UDS requests are not held up behind bulk traffic.
+    /// </summary>
     internal ValueTask SendForClientAsync(CanFrame frame, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return new ValueTask(SendNowAsync(frame));
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_urgentSends.Writer.TryWrite((frame, done))) done.TrySetException(new InvalidOperationException("The script has ended."));
+        return new ValueTask(done.Task);
     }
 
     internal Task SendNowAsync(CanFrame frame)
@@ -351,7 +404,7 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
     private void StartLoop()
     {
         _ = Task.Run(SendLoopAsync);
-        State = ScriptRunState.Running;
+        if (_state is ScriptRunState.NotStarted or ScriptRunState.Compiling) State = ScriptRunState.Running; // not when stopped meanwhile
         Loop.Start();
     }
 
@@ -383,59 +436,104 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
 
     private async Task SendLoopAsync()
     {
-        await foreach ((CanFrame frame, TaskCompletionSource? done) in _sends.Reader.ReadAllAsync().ConfigureAwait(false))
+        ChannelReader<(CanFrame, TaskCompletionSource?)> urgent = _urgentSends.Reader;
+        ChannelReader<(CanFrame, TaskCompletionSource?)> bulk = _sends.Reader;
+
+        // One outstanding wait per queue, kept across turns, so waits on a quiet queue do not pile up.
+        Task<bool>? urgentWait = null;
+        Task<bool>? bulkWait = null;
+        bool urgentOpen = true;
+        bool bulkOpen = true;
+        while (true)
         {
-            if (_cts.IsCancellationRequested)
+            if (urgent.TryRead(out (CanFrame, TaskCompletionSource?) item) || bulk.TryRead(out item))
             {
-                done?.TrySetCanceled();
+                await SendOneAsync(item.Item1, item.Item2).ConfigureAwait(false);
                 continue;
             }
 
-            if (Host.Channel is not { } channel)
+            if (!urgentOpen && !bulkOpen) return;
+            if (urgentOpen) urgentWait ??= urgent.WaitToReadAsync().AsTask();
+            if (bulkOpen) bulkWait ??= bulk.WaitToReadAsync().AsTask();
+            await Task.WhenAny(new[] { urgentWait, bulkWait }.OfType<Task<bool>>()).ConfigureAwait(false);
+            if (urgentWait is { IsCompleted: true })
             {
-                if (!_warnedNotConnected)
-                {
-                    _warnedNotConnected = true;
-                    Write(ScriptOutputKind.Error, "Not connected: frames are dropped until a bus is connected.");
-                }
-
-                done?.TrySetException(new InvalidOperationException("Not connected."));
-                continue;
+                urgentOpen = urgentWait.Result;
+                urgentWait = null;
             }
 
-            try
+            if (bulkWait is { IsCompleted: true })
             {
-                await channel.SendAsync(frame, _cts.Token).ConfigureAwait(false);
-                _warnedNotConnected = false;
-                done?.TrySetResult();
+                bulkOpen = bulkWait.Result;
+                bulkWait = null;
             }
-            catch (OperationCanceledException) when (_cts.IsCancellationRequested)
-            {
-                done?.TrySetCanceled();
-            }
-            catch (Exception ex)
-            {
-                if (++_sendErrors <= MaxReportedSendErrors)
-                {
-                    Write(ScriptOutputKind.Error, $"Send failed: {ex.Message}" + (_sendErrors == MaxReportedSendErrors ? " (further send errors are not shown)" : string.Empty));
-                }
+        }
+    }
 
-                done?.TrySetException(ex);
+    private async Task SendOneAsync(CanFrame frame, TaskCompletionSource? done)
+    {
+        if (_cts.IsCancellationRequested)
+        {
+            done?.TrySetCanceled();
+            return;
+        }
+
+        if (Host.Channel is not { } channel)
+        {
+            if (!_warnedNotConnected)
+            {
+                _warnedNotConnected = true;
+                Write(ScriptOutputKind.Error, "Not connected: frames are dropped until a bus is connected.");
             }
+
+            done?.TrySetException(new InvalidOperationException("Not connected."));
+            return;
+        }
+
+        try
+        {
+            await channel.SendAsync(frame, _cts.Token).ConfigureAwait(false);
+            _warnedNotConnected = false;
+            done?.TrySetResult();
+        }
+        catch (OperationCanceledException) when (_cts.IsCancellationRequested)
+        {
+            done?.TrySetCanceled();
+        }
+        catch (Exception ex)
+        {
+            if (++_sendErrors <= MaxReportedSendErrors)
+            {
+                Write(ScriptOutputKind.Error, $"Send failed: {ex.Message}" + (_sendErrors == MaxReportedSendErrors ? " (further send errors are not shown)" : string.Empty));
+            }
+
+            done?.TrySetException(ex);
         }
     }
 
     private void DisposeClients()
     {
-        _sinks = [];
         IDisposable[] owned;
         lock (_owned)
         {
+            // Under the lock, so a client the script opens at this moment is either in the list or refused.
+            _clientsClosed = true;
+            _sinks = [];
             owned = [.. _owned];
             _owned.Clear();
         }
 
-        foreach (IDisposable d in owned) d.Dispose();
+        foreach (IDisposable d in owned)
+        {
+            try
+            {
+                d.Dispose();
+            }
+            catch (Exception ex)
+            {
+                Write(ScriptOutputKind.Error, $"Closing {d.GetType().Name}: {ex.Message}");
+            }
+        }
     }
 
     private void OnLoopError(Exception ex)
@@ -464,16 +562,24 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         // A script that finished or stopped itself still gets the frames it queued; one stopped from outside or failed does not.
         if (!flushSends) _cts.Cancel();
         _sends.Writer.TryComplete();
+        _urgentSends.Writer.TryComplete();
         Loop.RequestStop();
         DisposeClients();
         if (message is not null) Write(state == ScriptRunState.Failed ? ScriptOutputKind.Error : ScriptOutputKind.Info, message);
+
+        // Whoever waits for the script to start or for console code to finish stops waiting now, even when
+        // the script's thread is stuck in a loop that never awaits.
+        TaskCompletionSource[] waiting;
+        lock (_waiting) waiting = [.. _waiting];
+        foreach (TaskCompletionSource w in waiting) w.TrySetResult();
+
         if (!Loop.IsOnLoopThread)
         {
             _ = Task.Run(() =>
             {
-                if (!Loop.Join(TimeSpan.FromSeconds(2)))
+                if (!Loop.Join(TimeSpan.FromSeconds(1)))
                 {
-                    Write(ScriptOutputKind.Error, "The script is still busy and does not return (a loop without await?). It keeps its thread until the app closes.");
+                    Write(ScriptOutputKind.Error, "The script's thread is still busy and does not return (a loop without await?). It keeps running until it returns or the app closes.");
                 }
             });
         }

@@ -38,9 +38,15 @@ public abstract class TextLogWriter : ILogWriter
 
     public void Dispose()
     {
-        WriteFooter();
-        Out.Dispose();
-        GC.SuppressFinalize(this);
+        try
+        {
+            WriteFooter();
+        }
+        finally
+        {
+            Out.Dispose(); // closes the stream even when the last flush fails (disk full)
+            GC.SuppressFinalize(this);
+        }
     }
 }
 

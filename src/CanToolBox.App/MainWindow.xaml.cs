@@ -11,6 +11,7 @@ public partial class MainWindow : Window, IFileDialogs
 {
     private readonly MainViewModel _viewModel;
     private bool _closingDone;
+    private bool _closing;
 
     public MainWindow()
     {
@@ -158,7 +159,15 @@ public partial class MainWindow : Window, IFileDialogs
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        await _viewModel.InitializeAsync();
+        try
+        {
+            await _viewModel.InitializeAsync();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Starting up", ex);
+            _viewModel.StatusText = $"Problem while starting: {ex.Message}";
+        }
     }
 
     private async void OnClosing(object? sender, CancelEventArgs e)
@@ -167,9 +176,15 @@ public partial class MainWindow : Window, IFileDialogs
 
         // Close the adapter cleanly (an SLCAN device gets its close command) and finish any recording first.
         e.Cancel = true;
+        if (_closing) return; // already shutting down; it closes the window when done
+        _closing = true;
         try
         {
             await _viewModel.DisposeAsync();
+        }
+        catch (Exception ex)
+        {
+            CrashLog.Write("Shutting down", ex);
         }
         finally
         {

@@ -27,27 +27,37 @@ public sealed class VirtualBus
         lock (_lock) _members = _members.Where(m => !ReferenceEquals(m, member)).ToArray();
     }
 
-    /// <summary>Puts a frame on the bus. The lock keeps one global order of frames across senders.</summary>
+    /// <summary>
+    /// Puts a frame on the bus. The lock keeps one global order of frames across senders. Members that could
+    /// not take the frame are told after the lock is released, so no status event is raised while it is held.
+    /// </summary>
     internal void Transmit(VirtualChannel sender, CanFrame frame)
     {
+        List<VirtualChannel>? refused = null;
         lock (_lock)
         {
             long now = HostClock.NowNs;
             foreach (VirtualChannel member in _members)
             {
+                bool taken = true;
                 if (ReferenceEquals(member, sender))
                 {
                     if (member.Config.ReceiveOwnMessages)
                     {
-                        member.Deliver(frame with { Direction = FrameDirection.TxEcho, TimestampNs = now });
+                        taken = member.Deliver(frame with { Direction = FrameDirection.TxEcho, TimestampNs = now });
                     }
                 }
                 else
                 {
-                    member.Deliver(frame with { Direction = FrameDirection.Rx, TimestampNs = now });
+                    taken = member.Deliver(frame with { Direction = FrameDirection.Rx, TimestampNs = now });
                 }
+
+                if (!taken) (refused ??= []).Add(member);
             }
         }
+
+        if (refused is null) return;
+        foreach (VirtualChannel member in refused) member.CountRefused();
     }
 }
 

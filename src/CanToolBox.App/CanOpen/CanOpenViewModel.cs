@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
 using CanToolBox.App.Diagnostics;
+using CanToolBox.App.Trace;
 using CanToolBox.Core;
 using CanToolBox.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -79,7 +80,7 @@ public sealed partial class CanOpenViewModel : ObservableObject
 
     public ObservableCollection<PdoValueRow> PdoValues { get; } = [];
 
-    public ObservableCollection<DiagLogLine> LogLines { get; } = [];
+    public RangeObservableCollection<DiagLogLine> LogLines { get; } = [];
 
     public IReadOnlyList<string> NmtCommands { get; } = ["Start", "Stop", "Enter pre-operational", "Reset node", "Reset communication"];
 
@@ -163,19 +164,10 @@ public sealed partial class CanOpenViewModel : ObservableObject
             }
         }
 
-        int added = 0;
-        while (added < 1_000 && _pendingLog.TryDequeue(out DiagLogLine? line))
-        {
-            LogLines.Add(line);
-            added++;
-        }
-
-        if (LogLines.Count > MaxLogLines)
-        {
-            for (int i = LogLines.Count - MaxLogLines; i > 0; i--) LogLines.RemoveAt(0);
-        }
-
-        if (added > 0) LinesAdded?.Invoke(this, EventArgs.Empty);
+        var lines = new List<DiagLogLine>();
+        while (lines.Count < 1_000 && _pendingLog.TryDequeue(out DiagLogLine? line)) lines.Add(line);
+        LogLines.AppendTrimmed(lines, MaxLogLines, MaxLogLines - (MaxLogLines / 10));
+        if (lines.Count > 0) LinesAdded?.Invoke(this, EventArgs.Empty);
     }
 
     public void Shutdown()
@@ -186,9 +178,20 @@ public sealed partial class CanOpenViewModel : ObservableObject
 
     private bool CanRun() => IsConnected && !IsBusy;
 
+    private bool CanStop() => IsBusy;
+
+    /// <summary>Cancels the SDO, NMT or PDO operation that is running.</summary>
+    [RelayCommand(CanExecute = nameof(CanStop))]
+    private void Stop()
+    {
+        if (_operation is not { IsCancellationRequested: false } operation) return;
+        operation.Cancel();
+        Log("!", "Stopping…", true);
+    }
+
     private void NotifyAll()
     {
-        foreach (IRelayCommand c in new IRelayCommand[] { SendNmtCommand, SendSyncCommand, ReadObjectCommand, WriteObjectCommand, ReadPdoMappingCommand, ReadAllObjectsCommand })
+        foreach (IRelayCommand c in new IRelayCommand[] { SendNmtCommand, SendSyncCommand, ReadObjectCommand, WriteObjectCommand, ReadPdoMappingCommand, ReadAllObjectsCommand, StopCommand })
         {
             c.NotifyCanExecuteChanged();
         }
@@ -363,6 +366,11 @@ public sealed partial class CanOpenViewModel : ObservableObject
         {
             await Task.Run(() => body(master, _operation.Token));
             _report($"{title}: done");
+        }
+        catch (OperationCanceledException) when (_operation.IsCancellationRequested)
+        {
+            Log("!", $"{title}: stopped", true);
+            _report($"{title}: stopped");
         }
         catch (Exception ex) when (ex is SdoAbortException or TimeoutException or FormatException or OverflowException or ArgumentException or InvalidOperationException or InvalidDataException or IOException or OperationCanceledException)
         {

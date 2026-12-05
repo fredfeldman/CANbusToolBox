@@ -248,8 +248,8 @@ public sealed class CanOpenMaster : IFrameSink, IDisposable
             return response.AsSpan(4, length).ToArray();
         }
 
-        int total = sized ? (int)BinaryPrimitives.ReadUInt32LittleEndian(response.AsSpan(4)) : -1;
-        using var data = new MemoryStream(total > 0 ? total : 64);
+        long announced = sized ? BinaryPrimitives.ReadUInt32LittleEndian(response.AsSpan(4)) : -1;
+        using var data = new MemoryStream(announced is > 0 and <= 1 << 20 ? (int)announced : 64);
         byte toggle = 0;
         while (true)
         {
@@ -259,7 +259,7 @@ public sealed class CanOpenMaster : IFrameSink, IDisposable
             if (segment[0] >> 5 != 0) throw Unexpected(node, index, subIndex, segment);
             if ((segment[0] & 0x10) != toggle)
             {
-                await AbortAsync(node, index, subIndex, 0x0503_0000, ct).ConfigureAwait(false);
+                await AbortQuietlyAsync(node, index, subIndex, 0x0503_0000).ConfigureAwait(false);
                 throw new SdoAbortException(node, index, subIndex, 0x0503_0000);
             }
 
@@ -267,7 +267,16 @@ public sealed class CanOpenMaster : IFrameSink, IDisposable
             data.Write(segment, 1, 7 - unused);
             if ((segment[0] & 0x01) != 0) break;
             toggle ^= 0x10;
-            if (data.Length > 1 << 20) throw new InvalidDataException("SDO upload is longer than 1 MiB.");
+            if (data.Length > 1 << 20)
+            {
+                await AbortQuietlyAsync(node, index, subIndex, 0x0504_0005).ConfigureAwait(false);
+                throw new InvalidDataException("SDO upload is longer than 1 MiB.");
+            }
+        }
+
+        if (announced >= 0 && data.Length != announced)
+        {
+            throw new InvalidDataException($"Node {node} announced {announced} bytes for {index:X4}sub{subIndex} but sent {data.Length}.");
         }
 
         return data.ToArray();
@@ -295,18 +304,34 @@ public sealed class CanOpenMaster : IFrameSink, IDisposable
         if (initiate[0] != 0x60) throw Unexpected(node, index, subIndex, initiate);
         CheckMux(node, index, subIndex, initiate);
 
-        byte toggle = 0;
-        for (int offset = 0; offset < value.Length || value.Length == 0; offset += 7)
+        try
         {
-            int n = Math.Min(7, value.Length - offset);
-            bool last = offset + n >= value.Length;
-            byte[] segment = new byte[8];
-            segment[0] = (byte)(toggle | ((7 - n) << 1) | (last ? 1 : 0));
-            value.Span.Slice(offset, n).CopyTo(segment.AsSpan(1));
-            byte[] ack = await t.ExchangeAsync(segment, SdoTimeout, ct).ConfigureAwait(false);
-            if ((ack[0] & 0xE0) != 0x20 || (ack[0] & 0x10) != toggle) throw Unexpected(node, index, subIndex, ack);
-            toggle ^= 0x10;
-            if (last) break;
+            byte toggle = 0;
+            for (int offset = 0; offset < value.Length || value.Length == 0; offset += 7)
+            {
+                int n = Math.Min(7, value.Length - offset);
+                bool last = offset + n >= value.Length;
+                byte[] segment = new byte[8];
+                segment[0] = (byte)(toggle | ((7 - n) << 1) | (last ? 1 : 0));
+                value.Span.Slice(offset, n).CopyTo(segment.AsSpan(1));
+                byte[] ack = await t.ExchangeAsync(segment, SdoTimeout, ct).ConfigureAwait(false);
+                if ((ack[0] & 0xE0) != 0x20) throw Unexpected(node, index, subIndex, ack);
+                if ((ack[0] & 0x10) != toggle)
+                {
+                    await AbortQuietlyAsync(node, index, subIndex, 0x0503_0000).ConfigureAwait(false);
+                    throw new SdoAbortException(node, index, subIndex, 0x0503_0000);
+                }
+
+                toggle ^= 0x10;
+                if (last) break;
+            }
+        }
+        catch (Exception ex) when (ex is not (SdoAbortException or TimeoutException))
+        {
+            // The server's own abort and our toggle abort need no other; a timeout already sent "SDO protocol
+            // timed out". Anything else, a cancel or a bad acknowledgement, leaves the server waiting: tell it.
+            await AbortQuietlyAsync(node, index, subIndex, 0x0800_0000).ConfigureAwait(false);
+            throw;
         }
     }
 
@@ -442,6 +467,18 @@ public sealed class CanOpenMaster : IFrameSink, IDisposable
         WriteMux(abort, index, subIndex);
         BinaryPrimitives.WriteUInt32LittleEndian(abort.AsSpan(4), code);
         return _send(CanFrame.Classic(CanOpen.SdoRequestBase + (uint)node, abort), ct).AsTask();
+    }
+
+    /// <summary>Sends an abort even when the caller's token is cancelled; a failed send is not worth more than the error at hand.</summary>
+    private async Task AbortQuietlyAsync(int node, ushort index, byte subIndex, uint code)
+    {
+        try
+        {
+            await AbortAsync(node, index, subIndex, code, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or TimeoutException)
+        {
+        }
     }
 
     private static void WriteMux(byte[] frame, ushort index, byte subIndex)

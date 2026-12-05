@@ -25,7 +25,7 @@
                 <TextBlock Style="{StaticResource Label}" Text="Device" />
                 <ComboBox Width="230" ItemsSource="{Binding Devices}" SelectedItem="{Binding SelectedDevice}"
                           IsEnabled="{Binding CanEditSettings}" />
-                <Button Content="↻" ToolTip="Look for devices again" Command="{Binding RefreshDevicesCommand}"
+                <Button Content="↻" ToolTip="Look for devices again" Command="{Binding RefreshDevicesCommand}" AutomationProperties.Name="Refresh devices"
                         IsEnabled="{Binding CanEditSettings}" />
                 <Separator />
                 <TextBlock Style="{StaticResource Label}" Text="Bitrate" />
@@ -74,7 +74,7 @@
                 <Button Content="DBC…" Padding="8,2" Command="{Binding LoadDbcFileCommand}"
                         ToolTip="Load a DBC file to decode signals; load the same file again after editing it" />
                 <TextBlock Style="{StaticResource Label}" Text="{Binding DbcText}" AutomationProperties.Name="DBC files" />
-                <Button Content="✕" Padding="6,2" Command="{Binding UnloadDbcCommand}" ToolTip="Unload all DBC files" />
+                <Button Content="✕" Padding="6,2" Command="{Binding UnloadDbcCommand}" ToolTip="Unload all DBC files" AutomationProperties.Name="Unload DBC files" />
             </ToolBar>
             <ToolBar Band="2">
                 <TextBlock Style="{StaticResource Label}" Text="Network bridge" />
@@ -593,6 +593,8 @@
                                         <Button Content="Read" Command="{Binding ReadObjectCommand}" AutomationProperties.Name="SDO read" />
                                         <Button Content="Write" Command="{Binding WriteObjectCommand}" AutomationProperties.Name="SDO write" />
                                         <Button Content="Read all" Command="{Binding ReadAllObjectsCommand}" ToolTip="Read every readable object the EDS lists" />
+                                        <Button Content="Stop" Command="{Binding StopCommand}" AutomationProperties.Name="Stop CANopen operation"
+                                                ToolTip="Cancel the SDO, NMT or PDO operation that is running" />
                                     </WrapPanel>
                                     <DockPanel>
                                         <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" Text="Value" />
@@ -697,8 +699,8 @@
                     <TextBlock Style="{StaticResource Label}" FontWeight="SemiBold" Text="Transmit" />
                     <Button Content="Add" Padding="8,2" Command="{Binding AddCommand}" />
                     <Button Content="Remove" Padding="8,2" Command="{Binding RemoveCommand}" />
-                    <Button Content="↑" ToolTip="Move up" Padding="6,2" Command="{Binding MoveUpCommand}" />
-                    <Button Content="↓" ToolTip="Move down" Padding="6,2" Command="{Binding MoveDownCommand}" />
+                    <Button Content="↑" ToolTip="Move up" Padding="6,2" Command="{Binding MoveUpCommand}" AutomationProperties.Name="Move up" />
+                    <Button Content="↓" ToolTip="Move down" Padding="6,2" Command="{Binding MoveDownCommand}" AutomationProperties.Name="Move down" />
                     <Separator />
                     <Button Content="Send selected" Padding="8,2" Command="{Binding SendSelectedCommand}"
                             ToolTip="Send the selected row once (Burst copies)" />

@@ -22,12 +22,12 @@ public sealed class VirtualChannel : BusChannelBase
 
     /// <summary>
     /// Called by the bus. A node that has CAN FD or CAN XL switched off cannot receive those frames;
-    /// a real controller would signal an error, so the frame is dropped and counted as an adapter error.
-    /// LIN frames reach LIN nodes only, and CAN frames CAN nodes only.
+    /// a real controller would signal an error, so the frame is dropped and false is returned; the bus then
+    /// calls <see cref="CountRefused"/> outside its lock. LIN frames reach LIN nodes only, and CAN frames CAN nodes only.
     /// </summary>
-    internal void Deliver(CanFrame frame)
+    internal bool Deliver(CanFrame frame)
     {
-        if (IsDisposed) return;
+        if (IsDisposed) return true;
         bool lin = Device.Capabilities.IsLin;
         bool understood = frame.Format switch
         {
@@ -38,14 +38,14 @@ public sealed class VirtualChannel : BusChannelBase
             _ => true,
         };
 
-        if (understood)
-        {
-            Publish(frame);
-        }
-        else
-        {
-            UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
-        }
+        if (understood) Publish(frame);
+        return understood;
+    }
+
+    /// <summary>Counts a frame this node could not understand as an adapter error.</summary>
+    internal void CountRefused()
+    {
+        if (!IsDisposed) CountAdapterError();
     }
 
     /// <summary>Puts a frame on the bus without the send checks: simulated nodes use it to report bus errors (such as a LIN slave not answering).</summary>

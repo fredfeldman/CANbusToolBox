@@ -115,6 +115,9 @@ public sealed class ObdClient : IFrameSink, IDisposable
     /// <summary>How long to collect answers after a request.</summary>
     public TimeSpan Window { get; set; } = TimeSpan.FromMilliseconds(300);
 
+    /// <summary>How long an ECU that answered responsePending (7F mode 78) gets for its answer from then on (P2*).</summary>
+    public TimeSpan PendingTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
     public byte? Padding { get; }
 
     /// <summary>Each request and the answers it got, for a log.</summary>
@@ -253,6 +256,13 @@ public sealed class ObdClient : IFrameSink, IDisposable
             {
                 list.Add(new ObdResponse(ecu.Options.RxId, data));
                 break; // one answer per ECU and request
+            }
+
+            if (data is [Uds.NegativeResponse, _, Uds.ResponsePending, ..] && data[1] == mode)
+            {
+                // This ECU is working on it: give it up to P2* from now, as ISO 15765-4 does.
+                DateTime pending = DateTime.UtcNow + PendingTimeout;
+                if (pending > end) end = pending;
             }
         }
 

@@ -5,14 +5,17 @@ namespace CanToolBox.Dbc;
 /// <summary>A time series of one signal's physical values, oldest dropped first once full.</summary>
 public sealed class SignalSeries
 {
+    private const int InitialSize = 64;
+
     private readonly object _lock;
-    private readonly int _capacity;
-    private long[] _times = new long[64];
-    private double[] _values = new double[64];
+    private readonly Func<int> _capacity;
+    private long[] _times = new long[InitialSize];
+    private double[] _values = new double[InitialSize];
     private int _start;
     private int _count;
 
-    internal SignalSeries(DbcMessage message, DbcSignal signal, int capacity, object sharedLock)
+    /// <param name="capacity">The most samples to keep; asked on every sample, so it may shrink as other series appear.</param>
+    internal SignalSeries(DbcMessage message, DbcSignal signal, Func<int> capacity, object sharedLock)
     {
         Message = message;
         Signal = signal;
@@ -87,25 +90,25 @@ public sealed class SignalSeries
     {
         // Samples normally come in time order; one that does not is dropped rather than sorted in.
         if (_count > 0 && timeNs < _times[(_start + _count - 1) % _times.Length]) return;
-        if (_count == _times.Length && _count < _capacity) Grow();
-        int capacity = _times.Length;
-        if (_count == capacity)
+        int capacity = Math.Max(1, _capacity());
+        if (_count >= capacity)
         {
-            _times[_start] = timeNs;
-            _values[_start] = value;
-            _start = (_start + 1) % capacity;
-            return;
+            // Full (or the budget shrank): drop the oldest to make room, and give memory back when much is unused.
+            int drop = _count - capacity + 1;
+            _start = (_start + drop) % _times.Length;
+            _count -= drop;
+            if (_times.Length > InitialSize && _times.Length >= 2 * capacity) Resize(Math.Max(InitialSize, capacity));
         }
 
-        int at = (_start + _count) % capacity;
+        if (_count == _times.Length) Resize(Math.Min(capacity, _times.Length * 2));
+        int at = (_start + _count) % _times.Length;
         _times[at] = timeNs;
         _values[at] = value;
         _count++;
     }
 
-    private void Grow()
+    private void Resize(int size)
     {
-        int size = Math.Min(_capacity, _times.Length * 2);
         var times = new long[size];
         var values = new double[size];
         for (int k = 0; k < _count; k++)
@@ -140,10 +143,37 @@ public sealed class SignalSeries
 /// Decodes every frame a DBC knows and keeps a history of each signal's values, for plotting.
 /// Frames arrive from the dispatcher's threads; the UI reads at its own pace.
 /// </summary>
-public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000) : IFrameSink
+/// <remarks>
+/// Memory is bounded by <paramref name="totalSamples"/> across all series (16 bytes a sample): each series keeps
+/// at most <paramref name="samplesPerSignal"/>, and fewer once so many signals are seen that the budget would be
+/// exceeded (the budget shared equally, oldest samples dropped first). History is kept per signal, not per channel:
+/// the same message arriving on two channels feeds one series.
+/// </remarks>
+/// <param name="dbc">The databases that decode the frames.</param>
+/// <param name="samplesPerSignal">The most samples one series keeps.</param>
+/// <param name="totalSamples">The most samples all series keep together.</param>
+public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000, int totalSamples = SignalHistory.DefaultTotalSamples) : IFrameSink
 {
+    /// <summary>The default budget: 5 million samples, about 80 MB.</summary>
+    public const int DefaultTotalSamples = 5_000_000;
+
+    /// <summary>However many signals there are, each keeps at least this many samples.</summary>
+    public const int MinSamplesPerSignal = 100;
+
     private readonly object _lock = new();
     private readonly Dictionary<DbcSignal, SignalSeries> _series = [];
+    private readonly int _maxPerSeries = samplesPerSignal;
+    private readonly int _totalSamples = totalSamples;
+    private int _perSeries = samplesPerSignal;
+
+    /// <summary>The samples each series may keep now, given how many series there are.</summary>
+    public int SamplesPerSeries
+    {
+        get
+        {
+            lock (_lock) return _perSeries;
+        }
+    }
 
     public SignalSeries? Get(DbcSignal signal)
     {
@@ -168,7 +198,11 @@ public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000) : I
     /// <summary>Drops the series too; use it when the DBC files change.</summary>
     public void Forget()
     {
-        lock (_lock) _series.Clear();
+        lock (_lock)
+        {
+            _series.Clear();
+            _perSeries = _maxPerSeries;
+        }
     }
 
     public void OnFrame(CanFrame frame)
@@ -183,8 +217,9 @@ public sealed class SignalHistory(DbcSet dbc, int samplesPerSignal = 50_000) : I
             {
                 if (!_series.TryGetValue(d.Signal, out SignalSeries? s))
                 {
-                    s = new SignalSeries(message, d.Signal, samplesPerSignal, _lock);
+                    s = new SignalSeries(message, d.Signal, () => _perSeries, _lock);
                     _series.Add(d.Signal, s);
+                    _perSeries = Math.Clamp(_totalSamples / _series.Count, Math.Min(MinSamplesPerSignal, _maxPerSeries), _maxPerSeries);
                 }
 
                 s.Add(frame.TimestampNs, d.Value);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.Loader;
 
 namespace CanToolBox.Diagnostics;
 
@@ -151,29 +152,98 @@ public static class SeedKeyAlgorithms
 
     public static IReadOnlyList<ISeedKeyAlgorithm> BuiltIn { get; } = [new DemoSeedKey(), new SeedIsKey(), new InvertedSeed()];
 
-    /// <summary>The built-in algorithms followed by every one found in DLLs in <paramref name="folder"/>.</summary>
+    /// <summary>
+    /// The built-in algorithms followed by every one found in DLLs in <paramref name="folder"/>. Each DLL is
+    /// loaded in its own collectible load context, which shares this assembly with the application so the
+    /// plug-in's classes implement the same <see cref="ISeedKeyAlgorithm"/>; other dependencies are looked for
+    /// next to the DLL. The DLLs are read into memory, so they are not locked. Nothing a plug-in does makes this throw: a DLL or class that cannot be loaded is left
+    /// out, and why goes to <paramref name="problems"/>.
+    /// </summary>
     public static IReadOnlyList<ISeedKeyAlgorithm> Load(string folder, ICollection<string>? problems = null)
     {
         var all = new List<ISeedKeyAlgorithm>(BuiltIn);
-        if (!Directory.Exists(folder)) return all;
-        foreach (string dll in Directory.EnumerateFiles(folder, "*.dll").Order(StringComparer.OrdinalIgnoreCase))
+        List<string> dlls;
+        try
         {
+            if (!Directory.Exists(folder)) return all;
+            dlls = Directory.EnumerateFiles(folder, "*.dll").Order(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or System.Security.SecurityException)
+        {
+            problems?.Add($"{folder}: {ex.Message}");
+            return all;
+        }
+
+        string contract = typeof(ISeedKeyAlgorithm).Assembly.GetName().Name!;
+        foreach (string dll in dlls)
+        {
+            string file = Path.GetFileName(dll);
+            if (string.Equals(Path.GetFileNameWithoutExtension(dll), contract, StringComparison.OrdinalIgnoreCase)) continue; // a copy of this assembly, not a plug-in
+            Type?[] types;
             try
             {
-                Assembly assembly = Assembly.LoadFrom(dll);
-                foreach (Type type in assembly.GetExportedTypes())
+                string path = Path.GetFullPath(dll);
+                Assembly assembly = new PluginLoadContext(path).LoadFromFile(path);
+                try
                 {
-                    if (type.IsAbstract || !typeof(ISeedKeyAlgorithm).IsAssignableFrom(type) || type.GetConstructor(Type.EmptyTypes) is null) continue;
-                    all.Add((ISeedKeyAlgorithm)Activator.CreateInstance(type)!);
+                    types = assembly.GetExportedTypes();
+                }
+                catch (ReflectionTypeLoadException ex)
+                {
+                    // Some classes need what is missing; the others may still be fine.
+                    types = ex.Types;
+                    problems?.Add($"{file}: {ex.LoaderExceptions.FirstOrDefault(e => e is not null)?.Message ?? ex.Message}");
                 }
             }
-            catch (Exception ex) when (ex is BadImageFormatException or FileLoadException or ReflectionTypeLoadException or TargetInvocationException or IOException)
+            catch (Exception ex)
             {
-                problems?.Add($"{Path.GetFileName(dll)}: {ex.Message}");
+                problems?.Add($"{file}: {Unwrap(ex).Message}");
+                continue;
+            }
+
+            foreach (Type? type in types)
+            {
+                try
+                {
+                    if (type is null || type.IsAbstract || !typeof(ISeedKeyAlgorithm).IsAssignableFrom(type) || type.GetConstructor(Type.EmptyTypes) is null) continue;
+                    var algorithm = (ISeedKeyAlgorithm)Activator.CreateInstance(type)!;
+                    _ = algorithm.Name ?? throw new InvalidOperationException("Its Name is null.");
+                    all.Add(algorithm);
+                }
+                catch (Exception ex)
+                {
+                    problems?.Add($"{file}: {type?.FullName}: {Unwrap(ex).Message}");
+                }
             }
         }
 
         return all;
+    }
+
+    private static Exception Unwrap(Exception ex) => ex is TargetInvocationException { InnerException: { } inner } ? inner : ex;
+
+    /// <summary>A plug-in's own load context: this assembly comes from the application, other missing ones from the plug-in's folder.</summary>
+    private sealed class PluginLoadContext(string path) : AssemblyLoadContext(Path.GetFileName(path), isCollectible: true)
+    {
+        private readonly string _folder = Path.GetDirectoryName(path)!;
+
+        protected override Assembly? Load(AssemblyName assemblyName)
+        {
+            Assembly contract = typeof(ISeedKeyAlgorithm).Assembly;
+            if (string.Equals(assemblyName.Name, contract.GetName().Name, StringComparison.OrdinalIgnoreCase)) return contract;
+
+            // Null falls back to the default context: the framework and the application's own assemblies.
+            if (Default.Assemblies.Any(a => string.Equals(a.GetName().Name, assemblyName.Name, StringComparison.OrdinalIgnoreCase))) return null;
+            string candidate = Path.Combine(_folder, assemblyName.Name + ".dll");
+            return File.Exists(candidate) ? LoadFromFile(candidate) : null;
+        }
+
+        /// <summary>Loads from a copy in memory, so the DLL stays free to be replaced or deleted.</summary>
+        public Assembly LoadFromFile(string file)
+        {
+            using FileStream stream = File.OpenRead(file);
+            return LoadFromStream(stream);
+        }
     }
 
     /// <summary>What the demo ECU expects: each seed byte XOR 0x5A, rotated left by the level, then reversed.</summary>
@@ -220,7 +290,10 @@ public sealed class UdsClient(IsoTpChannel transport)
 {
     public IsoTpChannel Transport { get; } = transport;
 
-    /// <summary>How long to wait for a response (P2 client).</summary>
+    /// <summary>
+    /// How long to wait for a response to start (P2 client): until its single frame or first frame. A long
+    /// response then takes as long as its consecutive frames keep coming (ISO-TP N_Cr).
+    /// </summary>
     public TimeSpan ResponseTimeout { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>How long to wait after a responsePending (P2* client).</summary>
@@ -234,7 +307,11 @@ public sealed class UdsClient(IsoTpChannel transport)
     /// for a negative one and <see cref="TimeoutException"/> without one. With <paramref name="expectResponse"/>
     /// false (suppressPosRspMsgIndicationBit set) it returns an empty array after the send.
     /// </summary>
-    public async Task<byte[]> RequestAsync(byte[] request, bool expectResponse = true, CancellationToken cancellationToken = default)
+    public Task<byte[]> RequestAsync(byte[] request, bool expectResponse = true, CancellationToken cancellationToken = default) =>
+        RequestCoreAsync(request, expectResponse, null, cancellationToken);
+
+    /// <param name="skip">Positive responses to pass over and keep waiting, such as a late repeat of an earlier answer.</param>
+    private async Task<byte[]> RequestCoreAsync(byte[] request, bool expectResponse, Func<byte[], bool>? skip, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfZero(request.Length);
@@ -250,15 +327,19 @@ public sealed class UdsClient(IsoTpChannel transport)
                 return [];
             }
 
+            // P2 until the answer starts, P2* after each responsePending. Answers passed over do not restart it.
             TimeSpan wait = ResponseTimeout;
+            var since = Stopwatch.StartNew();
             while (true)
             {
-                byte[] response = await Transport.ReceiveAsync(wait, cancellationToken).ConfigureAwait(false);
+                TimeSpan left = wait - since.Elapsed;
+                byte[] response = await Transport.ReceiveStartedWithinAsync(left > TimeSpan.Zero ? left : TimeSpan.Zero, cancellationToken).ConfigureAwait(false);
                 if (response.Length >= 3 && response[0] == Uds.NegativeResponse && response[1] == service)
                 {
                     if (response[2] == Uds.ResponsePending)
                     {
                         wait = PendingTimeout;
+                        since.Restart();
                         continue;
                     }
 
@@ -267,6 +348,7 @@ public sealed class UdsClient(IsoTpChannel transport)
                 }
 
                 if (response.Length == 0 || response[0] != service + 0x40) continue; // not ours: a late answer to something else
+                if (skip?.Invoke(response) == true) continue;
                 Exchanged?.Invoke(this, new(request, response, null, clock.Elapsed));
                 return response;
             }
@@ -382,7 +464,9 @@ public sealed class UdsClient(IsoTpChannel transport)
         request[0] = 0x36;
         request[1] = counter;
         data.Span.CopyTo(request.AsSpan(2));
-        byte[] r = await RequestAsync(request, cancellationToken: cancellationToken).ConfigureAwait(false);
+        // A late repeat of the previous block's answer (after a retry, say) is passed over, not taken for an error.
+        byte previous = (byte)(counter - 1);
+        byte[] r = await RequestCoreAsync(request, true, a => a.Length >= 2 && a[1] == previous, cancellationToken).ConfigureAwait(false);
         if (r.Length < 2 || r[1] != counter) throw new InvalidDataException($"TransferData answered with block {(r.Length >= 2 ? r[1] : 0):X2}, not {counter:X2}.");
         return r[2..];
     }

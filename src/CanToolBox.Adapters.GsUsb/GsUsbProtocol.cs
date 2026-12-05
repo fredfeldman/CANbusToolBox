@@ -80,15 +80,33 @@ internal static class GsUsbProtocol
     /// <summary>gs_device_config: the number of channels and versions.</summary>
     public sealed record DeviceConfig(int ChannelCount, uint SoftwareVersion, uint HardwareVersion);
 
-    public static DeviceConfig ParseDeviceConfig(ReadOnlySpan<byte> b) =>
-        new(b[3] + 1, BinaryPrimitives.ReadUInt32LittleEndian(b[4..]), BinaryPrimitives.ReadUInt32LittleEndian(b[8..]));
+    public const int DeviceConfigSize = 12;
+    public const int BtConstSize = 40;
+    public const int BtConstExtSize = 72;
+
+    /// <exception cref="IOException">The reply is shorter than gs_device_config.</exception>
+    public static DeviceConfig ParseDeviceConfig(ReadOnlySpan<byte> b)
+    {
+        if (b.Length < DeviceConfigSize)
+        {
+            throw new IOException($"The adapter's device configuration is {b.Length} bytes; gs_usb needs {DeviceConfigSize}.");
+        }
+
+        return new(b[3] + 1, BinaryPrimitives.ReadUInt32LittleEndian(b[4..]), BinaryPrimitives.ReadUInt32LittleEndian(b[8..]));
+    }
 
     /// <summary>gs_device_bt_const(_extended): features, clock and timing limits of one channel.</summary>
     public sealed record BtConst(uint Features, BitTimingConstraints Nominal, int NominalBrpInc, BitTimingConstraints? Data, int DataBrpInc);
 
     /// <summary>Parses gs_device_bt_const (40 bytes) or gs_device_bt_const_extended (72 bytes).</summary>
+    /// <exception cref="IOException">The reply is shorter than gs_device_bt_const.</exception>
     public static BtConst ParseBtConst(ReadOnlySpan<byte> b)
     {
+        if (b.Length < BtConstSize)
+        {
+            throw new IOException($"The adapter's bit-timing limits are {b.Length} bytes; gs_usb needs at least {BtConstSize}.");
+        }
+
         uint[] u = new uint[b.Length / 4];
         for (int i = 0; i < u.Length; i++) u[i] = BinaryPrimitives.ReadUInt32LittleEndian(b[(i * 4)..]);
         uint U(int index) => u[index];
@@ -97,7 +115,7 @@ internal static class GsUsbProtocol
         var nominal = new BitTimingConstraints(clock, (int)U(7), (int)U(8), (int)U(2), (int)U(3), (int)U(4), (int)U(5), (int)U(6));
         BitTimingConstraints? data = null;
         int dataInc = 1;
-        if (b.Length >= 72)
+        if (b.Length >= BtConstExtSize)
         {
             data = new BitTimingConstraints(clock, (int)U(15), (int)U(16), (int)U(10), (int)U(11), (int)U(12), (int)U(13), (int)U(14));
             dataInc = Math.Max(1, (int)U(17));
@@ -138,7 +156,7 @@ internal static class GsUsbProtocol
     public static BitTimingSegments Segments(BitTimingConstraints limits, int brpInc, int bitrate, double samplePoint, BitTimingSegments? given, string phase)
     {
         BitTimingSegments s = given
-            ?? BitTimingCalculator.Calculate(limits, bitrate, samplePoint, 0.005)
+            ?? BitTimingCalculator.Calculate(limits, bitrate, samplePoint, 0.005, brpInc)
             ?? throw new NotSupportedException($"The adapter cannot run the {phase} phase at {bitrate} bit/s (clock {limits.ClockHz / 1e6:0.###} MHz).");
         if (s.Brp % brpInc != 0)
         {

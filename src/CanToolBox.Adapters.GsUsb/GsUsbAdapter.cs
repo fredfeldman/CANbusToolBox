@@ -27,54 +27,72 @@ public sealed class GsUsbAdapter : IBusAdapter
 
     public string? UnavailableReason => IsAvailable ? null : "gs_usb through WinUSB needs Windows.";
 
-    public ValueTask<IReadOnlyList<DeviceInfo>> EnumerateAsync(CancellationToken cancellationToken = default)
+    public async ValueTask<IReadOnlyList<DeviceInfo>> EnumerateAsync(CancellationToken cancellationToken = default)
     {
-        var devices = new List<DeviceInfo>();
-        foreach (string path in WinUsbNative.FindDevicePaths(InterfaceGuid))
+        // SetupAPI and opening each device are blocking calls; keep them off the caller's thread.
+        return await Task.Run<IReadOnlyList<DeviceInfo>>(() =>
         {
-            if (OpenDevices.TryGetValue(path, out IReadOnlyList<DeviceInfo>? known))
+            var devices = new List<DeviceInfo>();
+            foreach (string path in WinUsbNative.FindDevicePaths(InterfaceGuid))
             {
-                devices.AddRange(known);
-                continue;
+                cancellationToken.ThrowIfCancellationRequested();
+                if (OpenDevices.TryGetValue(path, out IReadOnlyList<DeviceInfo>? known))
+                {
+                    devices.AddRange(known);
+                    continue;
+                }
+
+                devices.AddRange(Probe(path));
             }
 
-            devices.AddRange(Probe(path));
-        }
-
-        return ValueTask.FromResult<IReadOnlyList<DeviceInfo>>(devices);
+            return devices;
+        }, cancellationToken).ConfigureAwait(false);
     }
 
-    public ValueTask<IBusChannel> OpenAsync(DeviceInfo device, BusConfig config, CancellationToken cancellationToken = default)
+    public async ValueTask<IBusChannel> OpenAsync(DeviceInfo device, BusConfig config, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(device);
         ArgumentNullException.ThrowIfNull(config);
         string path = device.Properties["path"];
         byte channel = byte.Parse(device.Properties["channel"], CultureInfo.InvariantCulture);
-        return ValueTask.FromResult<IBusChannel>(GsUsbChannel.Open(path, channel, device, config));
+
+        // Control transfers block; keep them off the caller's thread.
+        return await Task.Run<IBusChannel>(() => GsUsbChannel.Open(path, channel, device, config), cancellationToken).ConfigureAwait(false);
     }
 
-    /// <summary>Opens a device briefly to learn its channels and what each can do.</summary>
+    /// <summary>
+    /// Opens a device briefly to learn its channels and what each can do. Never throws: a device that is in use
+    /// or answers oddly is still listed, and does not hide the other devices.
+    /// </summary>
     private static List<DeviceInfo> Probe(string path)
     {
-        (ushort vid, ushort pid) = WinUsbNative.UsbIds(path);
-        string product = GsUsbProtocol.ProductName(vid, pid);
-        string usb = $"{vid:X4}:{pid:X4}";
+        string product = GsUsbProtocol.ProductName(0, 0);
+        string usb = "?";
         var result = new List<DeviceInfo>();
         try
         {
+            (ushort vid, ushort pid) = WinUsbNative.UsbIds(path);
+            product = GsUsbProtocol.ProductName(vid, pid);
+            usb = $"{vid:X4}:{pid:X4}";
             using GsUsbDevice device = GsUsbDevice.Open(path);
             device.ControlOut(GsUsbProtocol.ReqHostFormat, 1, GsUsbProtocol.UInt32(GsUsbProtocol.HostFormatMagic));
-            GsUsbProtocol.DeviceConfig config = GsUsbProtocol.ParseDeviceConfig(device.ControlIn(GsUsbProtocol.ReqDeviceConfig, 1, 12));
+            GsUsbProtocol.DeviceConfig config = GsUsbProtocol.ParseDeviceConfig(device.ControlIn(GsUsbProtocol.ReqDeviceConfig, 1, GsUsbProtocol.DeviceConfigSize));
             for (int ch = 0; ch < config.ChannelCount; ch++)
             {
-                GsUsbProtocol.BtConst bt = GsUsbProtocol.ParseBtConst(device.ControlIn(GsUsbProtocol.ReqBtConst, (ushort)ch, 40));
+                GsUsbProtocol.BtConst bt = GsUsbProtocol.ParseBtConst(device.ControlIn(GsUsbProtocol.ReqBtConst, (ushort)ch, GsUsbProtocol.BtConstSize));
                 result.Add(Describe(path, product, usb, ch, config.ChannelCount, bt.Features));
             }
         }
         catch (IOException)
         {
-            // In use by another program: list it so the user sees it, without knowing its features.
+            // In use by another program, or a reply too short to read: list it so the user sees it, without knowing its features.
+            result.Clear();
             result.Add(Describe(path, product + " (in use?)", usb, 0, 1, 0));
+        }
+        catch (Exception)
+        {
+            result.Clear();
+            result.Add(Describe(path, product + " (not readable)", usb, 0, 1, 0));
         }
 
         return result;

@@ -115,8 +115,9 @@ public sealed class LogPlaybackChannel : BusChannelBase
         catch (OperationCanceledException)
         {
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException)
+        catch (Exception) when (_replay.IsFaulted)
         {
+            // Already reported through PlaybackError; closing must not fail because playback did.
         }
 
         _cts.Dispose();

@@ -80,51 +80,76 @@ public sealed class PlinChannel : BusChannelBase
         return ValueTask.CompletedTask;
     }
 
-    protected override ValueTask CloseCoreAsync()
+    protected override async ValueTask CloseCoreAsync()
     {
         _stop = true;
-        _reader.Join(TimeSpan.FromSeconds(1));
+
+        // The client is a number the API checks on every call, so it is released even if the reader is late.
+        await Task.Run(() => _reader.Join(TimeSpan.FromSeconds(1))).ConfigureAwait(false);
         PlinNative.DisconnectClient(_client, _hardware);
         PlinNative.RemoveClient(_client);
-        return ValueTask.CompletedTask;
     }
 
-    private unsafe void ReadLoop()
+    private void ReadLoop()
     {
         while (!_stop)
         {
-            int status = PlinNative.Read(_client, out PlinNative.LinRcvMsg msg);
-            if (status == PlinNative.ErrRcvQueueEmpty)
+            try
             {
-                Thread.Sleep(1);
-                continue;
+                ReadOnce();
             }
-
-            if (status != PlinNative.Ok)
+            catch (Exception)
             {
-                UpdateStatus(s => s with { AdapterErrors = s.AdapterErrors + 1 });
+                // Never let a bad message or a failing subscriber end the reader, and with it the process.
+                CountAdapterError();
                 Thread.Sleep(10);
-                continue;
             }
-
-            if (msg.HardwareHandle != _hardware) continue;
-            if (msg.Type is PlinNative.MsgOverrun or PlinNative.MsgQueueOverrun or PlinNative.MsgClientQueueOverrun)
-            {
-                UpdateStatus(s => s with { DroppedFrames = s.DroppedFrames + 1 });
-                continue;
-            }
-
-            if (msg.Type != PlinNative.MsgStandard) continue;
-            if (ToFrame(msg) is not CanFrame frame) continue;
-            long now = HostClock.NowNs;
-            Publish(frame with
-            {
-                TimestampNs = _clock.ToHostNs(msg.TimeStamp, now),
-                TimestampSource = TimestampSource.Hardware,
-                Direction = msg.Direction == PlinNative.DirPublisher ? FrameDirection.TxEcho : FrameDirection.Rx,
-            });
         }
     }
+
+    private void ReadOnce()
+    {
+        int status = PlinNative.Read(_client, out PlinNative.LinRcvMsg msg);
+        if (status == PlinNative.ErrRcvQueueEmpty)
+        {
+            Thread.Sleep(1);
+            return;
+        }
+
+        if (status != PlinNative.Ok)
+        {
+            CountAdapterError();
+            Thread.Sleep(10);
+            return;
+        }
+
+        if (msg.HardwareHandle != _hardware) return;
+        if (msg.Type is PlinNative.MsgOverrun or PlinNative.MsgQueueOverrun or PlinNative.MsgClientQueueOverrun)
+        {
+            CountDroppedFrames();
+            return;
+        }
+
+        if (msg.Type != PlinNative.MsgStandard) return;
+        if (DirectionOf(msg.Direction, Config.ReceiveOwnMessages) is not FrameDirection direction) return;
+        if (ToFrame(msg) is not CanFrame frame) return;
+        long now = HostClock.NowNs;
+        Publish(frame with
+        {
+            TimestampNs = _clock.ToHostNs(msg.TimeStamp, now),
+            TimestampSource = TimestampSource.Hardware,
+            Direction = direction,
+        });
+    }
+
+    /// <summary>
+    /// Frames this channel published itself come back as publisher-direction messages: they are the
+    /// channel's own transmissions, kept only when <see cref="BusConfig.ReceiveOwnMessages"/> is on.
+    /// </summary>
+    internal static FrameDirection? DirectionOf(byte direction, bool receiveOwnMessages) =>
+        direction == PlinNative.DirPublisher
+            ? receiveOwnMessages ? FrameDirection.TxEcho : null
+            : FrameDirection.Rx;
 
     internal static unsafe CanFrame? ToFrame(in PlinNative.LinRcvMsg msg)
     {

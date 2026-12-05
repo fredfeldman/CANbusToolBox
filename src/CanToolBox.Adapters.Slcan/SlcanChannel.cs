@@ -103,17 +103,21 @@ public sealed class SlcanChannel : BusChannelBase
     {
         try
         {
-            await _writeLock.WaitAsync().ConfigureAwait(false);
-            try
+            // A send stuck on a jammed port must not hang closing: wait a bounded time, and skip the
+            // close command if the port is still busy.
+            if (await _writeLock.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false))
             {
-                WriteLine("C"); // close the CAN channel on the device; best effort
-            }
-            catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
-            {
-            }
-            finally
-            {
-                _writeLock.Release();
+                try
+                {
+                    WriteLine("C"); // close the CAN channel on the device; best effort
+                }
+                catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
+                {
+                }
+                finally
+                {
+                    _writeLock.Release();
+                }
             }
         }
         finally
@@ -124,8 +128,13 @@ public sealed class SlcanChannel : BusChannelBase
                 await Task.Run(() => thread.Join(TimeSpan.FromSeconds(2))).ConfigureAwait(false);
             }
 
-            _releaseTransport?.Invoke();
-            _writeLock.Dispose();
+            _releaseTransport?.Invoke(); // also makes a stuck write fail
+
+            // A send still running releases the write lock when it ends; dispose it only once none is left.
+            if (SendsDrained || await WaitForSendsAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(false))
+            {
+                _writeLock.Dispose();
+            }
         }
     }
 
@@ -276,7 +285,16 @@ public sealed class SlcanChannel : BusChannelBase
             {
                 while (_pending.Count > 0)
                 {
-                    Handle(_pending.Dequeue());
+                    SlcanReply reply = _pending.Dequeue();
+                    try
+                    {
+                        Handle(reply);
+                    }
+                    catch (Exception)
+                    {
+                        // One bad line (or a failing subscriber) must not end the reader, and with it the process.
+                        CountAdapterError();
+                    }
                 }
 
                 ReadOnce();
@@ -289,6 +307,11 @@ public sealed class SlcanChannel : BusChannelBase
                 // Unplugged or the port failed: report it; the app decides whether to close.
                 UpdateStatus(s => s with { State = BusState.Stopped, AdapterErrors = s.AdapterErrors + 1 });
             }
+        }
+        catch (Exception)
+        {
+            // Anything else from the port: stop reading, but never take the process down from this thread.
+            if (!_stopping) UpdateStatus(s => s with { State = BusState.Stopped, AdapterErrors = s.AdapterErrors + 1 });
         }
     }
 

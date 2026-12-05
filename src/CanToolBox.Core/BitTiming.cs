@@ -36,10 +36,12 @@ public static class BitTimingCalculator
     /// Among equal bitrate errors the closest sample point wins, then more time quanta per bit.
     /// Returns null when nothing is close enough.
     /// </summary>
-    public static BitTimingSegments? Calculate(BitTimingConstraints c, long bitrate, double samplePoint, double maxBitrateError = 0)
+    /// <param name="brpStep">Only prescalers that are a multiple of this are used, for controllers that take the prescaler in steps.</param>
+    public static BitTimingSegments? Calculate(BitTimingConstraints c, long bitrate, double samplePoint, double maxBitrateError = 0, int brpStep = 1)
     {
         ArgumentNullException.ThrowIfNull(c);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bitrate);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(brpStep);
         if (samplePoint is <= 0 or >= 1)
         {
             throw new ArgumentOutOfRangeException(nameof(samplePoint), samplePoint, "The sample point is a fraction between 0 and 1.");
@@ -55,6 +57,7 @@ public static class BitTimingCalculator
         {
             double exactQuanta = (double)c.ClockHz / ((double)brp * bitrate);
             if (exactQuanta < minQuanta - 0.5) break; // larger prescalers only give fewer quanta
+            if (brp % brpStep != 0) continue;
             int q = (int)Math.Round(exactQuanta);
             if (q < minQuanta || q > maxQuanta) continue;
 

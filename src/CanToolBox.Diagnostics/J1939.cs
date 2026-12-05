@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Threading.Channels;
 using CanToolBox.Core;
@@ -157,12 +158,38 @@ public sealed class J1939Node : IFrameSink, IDisposable
     private const byte Bam = 32;
     private const byte Abort = 255;
 
+    // Connection abort reasons (J1939-21).
+    private const byte AbortTimeout = 3;
+    private const byte AbortBadSequence = 7;
+    private const byte AbortDuplicateSequence = 8;
+    private const byte AbortTooLong = 9;
+    private const byte AbortOther = 250;
+
+    /// <summary>Most bytes the transport protocol carries: 255 packets of 7.</summary>
+    public const int MaxTransportLength = 1785;
+
+    /// <summary>T1: the longest gap between data packets a receiver waits for (J1939-21).</summary>
+    public static readonly TimeSpan T1 = TimeSpan.FromMilliseconds(750);
+
+    /// <summary>T2: how long a receiver waits for data after sending a CTS.</summary>
+    public static readonly TimeSpan T2 = TimeSpan.FromMilliseconds(1250);
+
+    /// <summary>T3: how long a sender waits for a CTS or the end-of-message acknowledgement after its last packet.</summary>
+    public static readonly TimeSpan T3 = TimeSpan.FromMilliseconds(1250);
+
+    /// <summary>T4: how long a sender waits after a CTS that holds the connection open (0 packets).</summary>
+    public static readonly TimeSpan T4 = TimeSpan.FromMilliseconds(1050);
+
+    /// <summary>Th: a receiver that holds a connection open sends a CTS of 0 packets this often.</summary>
+    public static readonly TimeSpan Th = TimeSpan.FromMilliseconds(500);
+
     private readonly FrameSender _send;
     private readonly ConcurrentDictionary<byte, J1939Name> _claims = new();
     private readonly ConcurrentDictionary<(byte Source, byte Destination), Transfer> _incoming = new();
     private readonly ConcurrentDictionary<byte, Channel<byte[]>> _outgoingControl = new();
     private readonly Channel<J1939Message> _received = Channel.CreateBounded<J1939Message>(new BoundedChannelOptions(1024) { FullMode = BoundedChannelFullMode.DropOldest });
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     public J1939Node(FrameSender send, J1939Name name, byte preferredAddress)
     {
@@ -173,7 +200,10 @@ public sealed class J1939Node : IFrameSink, IDisposable
 
     public J1939Name Name { get; }
 
-    /// <summary>Our source address; <see cref="Null"/> after a lost claim.</summary>
+    /// <summary>
+    /// Our source address; <see cref="Null"/> after a lost claim. A node without an address answers a request for
+    /// address claims with "cannot claim" and refuses to send anything else.
+    /// </summary>
     public byte Address { get; private set; }
 
     /// <summary>Gap between packets of a BAM (50–200 ms by the standard).</summary>
@@ -210,13 +240,14 @@ public sealed class J1939Node : IFrameSink, IDisposable
     public async Task SendAsync(uint pgn, byte[] data, byte destination = Global, int priority = 6, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(data);
+        ThrowIfNoAddress();
         if (data.Length <= 8)
         {
             await SendFrameAsync(pgn, destination, priority, data, cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        if (data.Length > 1785) throw new ArgumentException("The transport protocol carries at most 1785 bytes.", nameof(data));
+        if (data.Length > MaxTransportLength) throw new ArgumentException($"The transport protocol carries at most {MaxTransportLength} bytes.", nameof(data));
         await _sendLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
@@ -296,7 +327,9 @@ public sealed class J1939Node : IFrameSink, IDisposable
                 break;
             case RequestPgn when data.Length >= 3 && (destination == Global || destination == Address):
                 uint requested = (uint)(data[0] | (data[1] << 8) | (data[2] << 16));
-                if (requested == AddressClaimPgn && Address != Null) _ = SendQuietlyAsync(SendClaimAsync(CancellationToken.None));
+
+                // With an address this is our claim; without one, the same frame from the null address says "cannot claim".
+                if (requested == AddressClaimPgn) _ = SendQuietlyAsync(SendClaimAsync(CancellationToken.None));
                 break;
             case TpConnectionPgn when data.Length >= 8 && (destination == Global || destination == Address):
                 OnConnection(source, destination, data);
@@ -348,8 +381,20 @@ public sealed class J1939Node : IFrameSink, IDisposable
 
     private Task SendClaimAsync(CancellationToken ct) => SendFrameAsync(AddressClaimPgn, Global, 6, Name.ToBytes(), ct);
 
-    private Task SendFrameAsync(uint pgn, byte destination, int priority, byte[] data, CancellationToken ct) =>
-        _send(CanFrame.Classic(J1939Id.Build(pgn, Address, priority, destination), data, extended: true), ct).AsTask();
+    /// <summary>Sends one frame from our address. Without an address only an address claim (then "cannot claim") goes out.</summary>
+    private Task SendFrameAsync(uint pgn, byte destination, int priority, byte[] data, CancellationToken ct)
+    {
+        if (Address == Null && pgn != AddressClaimPgn) return Task.FromException(NoAddress());
+        return _send(CanFrame.Classic(J1939Id.Build(pgn, Address, priority, destination), data, extended: true), ct).AsTask();
+    }
+
+    private void ThrowIfNoAddress()
+    {
+        if (Address == Null) throw NoAddress();
+    }
+
+    private static InvalidOperationException NoAddress() =>
+        new("This node lost its address claim to a node with a lower NAME, so it may not send.");
 
     private async Task SendQuietlyAsync(Task send)
     {
@@ -382,19 +427,35 @@ public sealed class J1939Node : IFrameSink, IDisposable
         try
         {
             await SendFrameAsync(TpConnectionPgn, destination, 7, [Rts, (byte)data.Length, (byte)(data.Length >> 8), (byte)packets, 0xFF, (byte)pgn, (byte)(pgn >> 8), (byte)(pgn >> 16)], ct).ConfigureAwait(false);
+            TimeSpan wait = T3;
             while (true)
             {
-                byte[] c = await ReadControlAsync(control, TimeSpan.FromMilliseconds(1250), ct).ConfigureAwait(false);
+                byte[] c;
+                try
+                {
+                    c = await ReadControlAsync(control, wait, ct).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                    SendAbort(destination, pgn, AbortTimeout);
+                    throw;
+                }
+
                 switch (c[0])
                 {
                     case Cts when c[1] == 0:
-                        continue; // hold the connection open; wait for the next CTS
+                        wait = T4; // the receiver holds the connection open; it repeats this every Th
+                        continue;
+                    case Cts when c[2] < 1 || c[2] > packets:
+                        SendAbort(destination, pgn, AbortOther);
+                        throw new IOException($"Node {destination} asked for packet {c[2]} of a {packets}-packet transfer.");
                     case Cts:
                         for (int i = 0; i < c[1] && c[2] - 1 + i < packets; i++)
                         {
                             await SendFrameAsync(TpDataPgn, destination, 7, Packet(data, c[2] - 1 + i), ct).ConfigureAwait(false);
                         }
 
+                        wait = T3;
                         break;
                     case EndOfMessageAck:
                         return;
@@ -431,16 +492,44 @@ public sealed class J1939Node : IFrameSink, IDisposable
         return p;
     }
 
+    private double Now => _clock.Elapsed.TotalSeconds;
+
+    /// <summary>Drops incoming transfers whose next frame is overdue (T1, T2); checked whenever a transport frame comes.</summary>
+    private void ExpireStale()
+    {
+        double now = Now;
+        foreach (KeyValuePair<(byte Source, byte Destination), Transfer> entry in _incoming)
+        {
+            Transfer t = entry.Value;
+            if (now <= t.Deadline || !_incoming.TryRemove(entry)) continue;
+            Report($"The transfer of PGN {t.Pgn} from {entry.Key.Source} timed out after packet {t.Next - 1} of {t.Packets}; dropped.");
+            if (!t.Broadcast) SendAbort(entry.Key.Source, t.Pgn, AbortTimeout);
+        }
+    }
+
     private void OnConnection(byte source, byte destination, byte[] c)
     {
+        ExpireStale();
         uint pgn = (uint)(c[5] | (c[6] << 8) | (c[7] << 16));
         int size = c[1] | (c[2] << 8);
         int packets = c[3];
         switch (c[0])
         {
             case Bam or Rts:
+                // The size must need exactly the packets announced: more than (packets - 1) × 7, at most packets × 7.
+                string? wrong = size > MaxTransportLength ? $"{size} bytes is more than the {MaxTransportLength} allowed"
+                    : packets == 0 || size > packets * 7 || size <= (packets - 1) * 7 ? $"{size} bytes do not fit {packets} packets"
+                    : null;
+                if (wrong is not null)
+                {
+                    Report($"{(c[0] == Rts ? "RTS" : "BAM")} for PGN {pgn} from {source}: {wrong}; refused.");
+                    if (c[0] == Rts) SendAbort(source, pgn, size > MaxTransportLength ? AbortTooLong : AbortOther);
+                    break;
+                }
+
                 byte window = c[0] == Rts && c[4] != 0xFF && c[4] != 0 ? Math.Min(c[4], (byte)packets) : (byte)packets;
-                _incoming[(source, destination)] = new Transfer(pgn, new byte[size], packets, c[0] == Bam, window);
+                var transfer = new Transfer(pgn, new byte[size], packets, c[0] == Bam, window) { Deadline = Now + (c[0] == Bam ? T1 : T2).TotalSeconds };
+                _incoming[(source, destination)] = transfer;
                 if (c[0] == Rts) SendCts(source, pgn, window, 1);
 
                 break;
@@ -453,12 +542,14 @@ public sealed class J1939Node : IFrameSink, IDisposable
 
     private void OnData(byte source, byte destination, byte[] d)
     {
+        ExpireStale();
         if (!_incoming.TryGetValue((source, destination), out Transfer? t)) return;
         int sequence = d[0];
         if (sequence != t.Next)
         {
             Report($"TP.DT packet {sequence} from {source} where {t.Next} was due; transfer dropped.");
             _incoming.TryRemove((source, destination), out _);
+            if (!t.Broadcast) SendAbort(source, t.Pgn, sequence == t.Next - 1 ? AbortDuplicateSequence : AbortBadSequence);
             return;
         }
 
@@ -468,7 +559,13 @@ public sealed class J1939Node : IFrameSink, IDisposable
         t.Next++;
         if (t.Next <= t.Packets)
         {
-            if (!t.Broadcast && (t.Next - 1) % t.Window == 0) SendCts(source, t.Pgn, (byte)Math.Min(t.Window, t.Packets - t.Next + 1), (byte)t.Next);
+            t.Deadline = Now + T1.TotalSeconds;
+            if (!t.Broadcast && (t.Next - 1) % t.Window == 0)
+            {
+                t.Deadline = Now + T2.TotalSeconds;
+                SendCts(source, t.Pgn, (byte)Math.Min(t.Window, t.Packets - t.Next + 1), (byte)t.Next);
+            }
+
             return;
         }
 
@@ -481,6 +578,9 @@ public sealed class J1939Node : IFrameSink, IDisposable
 
         Deliver(new J1939Message(t.Pgn, source, destination, 7, t.Data, true));
     }
+
+    private void SendAbort(byte to, uint pgn, byte reason) =>
+        _ = SendQuietlyAsync(SendFrameAsync(TpConnectionPgn, to, 7, [Abort, reason, 0xFF, 0xFF, 0xFF, (byte)pgn, (byte)(pgn >> 8), (byte)(pgn >> 16)], CancellationToken.None));
 
     private void SendCts(byte to, uint pgn, byte count, byte next) =>
         _ = SendQuietlyAsync(SendFrameAsync(TpConnectionPgn, to, 7, [Cts, count, next, 0xFF, 0xFF, (byte)pgn, (byte)(pgn >> 8), (byte)(pgn >> 16)], CancellationToken.None));
@@ -500,5 +600,8 @@ public sealed class J1939Node : IFrameSink, IDisposable
         public bool Broadcast { get; } = broadcast;
 
         public int Next { get; set; } = 1;
+
+        /// <summary>When the next frame is overdue, in seconds of the node's clock.</summary>
+        public double Deadline { get; set; }
     }
 }
