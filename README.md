@@ -72,6 +72,17 @@ Supported: Intel and Motorola signals, signed and float signals, value tables, c
 
 LDF files (LIN 1.3 to 2.2A) work the same way for LIN frames: their frames and diagnostic frames become messages shown as `LIN 20`, with each signal's scale, offset, unit and value names from its encoding type. A frame uses the classic checksum when the cluster is LIN 1.x or its publisher's `LIN_protocol` is 1.x. Schedule tables appear in the transmit list's toolbar: **Add schedule** adds a row per slot (the whole frame when the master publishes it, a header when a slave answers, and node-configuration commands such as AssignNAD or FreeFormat as master requests), with the slot time as the delay. Then **▶ Run sequence** with Repeat 0 makes the app the LIN master. `samples/ctb-demo.ldf` describes the **Virtual: LIN demo** device. Not read: signal groups, dynamic frames, and the payload of event-triggered frames.
 
+## Reverse engineering
+
+For a bus without a DBC file: find which bits carry what, name them, and save the result as a DBC.
+
+- **Bits** is a sniffer: every ID with its bytes lit up while they change. Select an ID to see each bit as a grid (a row per byte, bit 7 on the left): its value, a heat map of how often it changed, and a blue frame when it changed in the last second. Hover a bit for its change count, when it last changed and the DBC signals that cover it. **Notch** ignores every bit that has changed so far (counters, checksums, sensor noise); then press the button, open the door or turn the switch, and only its bits light up. **Changing only** lists just the IDs that still change. In **Per ID**, **Show bits** opens the selected ID here.
+- Select bits in the grid (click one, Shift+click another) to read their raw value, then **Define signal from selected bits…** to start a DBC signal over them.
+- **DBC** edits loaded DBC files: add, change and remove messages (ID, size, sender, cycle time, comment) and signals (start bit, length, byte order, sign, float type, factor, offset, range, unit, multiplexing, value descriptions, comment). Each change takes effect at once in the trace, Signals and Plot tabs; **Save** writes the file (● marks unsaved changes, and closing the app asks before dropping them). **New DBC…** creates an empty file. The layout beside the signal list colours the message's bits by signal over the latest payload and outlines the bits the form describes; select bits there and **Use selected bits** to put them into the form. Defining a signal from the Bits, Per ID or Compare tab adds the message to the selected file when it has none for that ID. LDF files cannot be edited.
+- **Compare** reads two logs, A (without the action) and B (with it), and lists by ID what tells them apart: IDs in one log only, bits that change in one log but not the other, bits constant in both but at different values, and different cycle times or lengths. Select an ID to see its bits coloured by how they compare. Record both logs for about the same time: a slow signal can look like it changes only in the longer one. **Ignore channel** matches an ID on any channel.
+
+The DBC writer keeps everything the reader understands (nodes, value tables, senders, comments, attribute definitions and values, value descriptions, float signals, extended multiplexing), writes Windows-1252 unless a text needs UTF-8, and drops what the reader skips (environment variables, signal groups).
+
 ## Transmit list
 
 The panel under the trace keeps a list of frames to send, written in the send box syntax below. The list is saved between sessions.
@@ -197,7 +208,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 
 | Project | What it holds |
 |---|---|
-| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text, LIN protected IDs and checksums |
+| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bit activity and log comparison, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text, LIN protected IDs and checksums |
 | `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator, the demo ECU's and CANopen node's bus node, the LIN demo |
 | `src/CanToolBox.Adapters.Slcan` | SLCAN / Lawicel serial adapters (CANable, USBtin, …) |
 | `src/CanToolBox.Adapters.GsUsb` | candleLight / gs_usb over WinUSB |
@@ -206,7 +217,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
 | `src/CanToolBox.Adapters.Network` | socketcand and cannelloni bridges to Linux SocketCAN |
 | `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
-| `src/CanToolBox.Dbc` | DBC parser, signal decoding and encoding, signal history for plots |
+| `src/CanToolBox.Dbc` | DBC and LDF parsers, DBC writer and edits, signal decoding and encoding, signal history for plots |
 | `src/CanToolBox.Diagnostics` | ISO-TP, UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder, log playback device |

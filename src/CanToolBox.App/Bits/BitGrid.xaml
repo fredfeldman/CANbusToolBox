@@ -1,0 +1,73 @@
+<UserControl x:Class="CanToolBox.App.Bits.BitGrid"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Name="Root" FontFamily="Consolas" FontSize="12">
+    <!-- A payload as a grid: a row per byte, bit 7 on the left. Click a bit, Shift+click another to select the bits between. -->
+    <DockPanel>
+        <Grid DockPanel.Dock="Top" Margin="0,0,0,2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="56" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <UniformGrid Grid.Column="1" Columns="8" Width="{Binding ActualWidth, ElementName=CellList}" HorizontalAlignment="Left">
+                <TextBlock Text="7" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="6" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="5" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="4" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="3" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="2" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="1" HorizontalAlignment="Center" Foreground="Gray" />
+                <TextBlock Text="0" HorizontalAlignment="Center" Foreground="Gray" />
+            </UniformGrid>
+        </Grid>
+        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <Grid VerticalAlignment="Top">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="56" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <ItemsControl x:Name="Labels" Focusable="False">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding}" Height="24" Padding="0,4,6,0" Foreground="Gray" TextAlignment="Right" />
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+                <ListBox x:Name="CellList" Grid.Column="1" ItemsSource="{Binding Cells, ElementName=Root}" SelectionMode="Extended"
+                         BorderThickness="0" Padding="0" Background="Transparent" AutomationProperties.Name="{Binding GridName, ElementName=Root}"
+                         ScrollViewer.HorizontalScrollBarVisibility="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                    <ListBox.ItemsPanel>
+                        <ItemsPanelTemplate>
+                            <UniformGrid Columns="8" />
+                        </ItemsPanelTemplate>
+                    </ListBox.ItemsPanel>
+                    <ListBox.ItemContainerStyle>
+                        <Style TargetType="ListBoxItem">
+                            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}" />
+                            <Setter Property="AutomationProperties.Name" Value="{Binding Where}" />
+                            <Setter Property="ToolTip" Value="{Binding ToolTip}" />
+                            <Setter Property="ToolTipService.InitialShowDelay" Value="200" />
+                            <Setter Property="Template">
+                                <Setter.Value>
+                                    <ControlTemplate TargetType="ListBoxItem">
+                                        <Border x:Name="Frame" Width="30" Height="24" Margin="0" BorderThickness="1"
+                                                Background="{Binding Background}" BorderBrush="{Binding Edge}">
+                                            <TextBlock Text="{Binding Text}" Foreground="{Binding Foreground}" FontWeight="{Binding Weight}"
+                                                       HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsSelected" Value="True">
+                                                <Setter TargetName="Frame" Property="BorderBrush" Value="Black" />
+                                                <Setter TargetName="Frame" Property="BorderThickness" Value="2" />
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </Setter.Value>
+                            </Setter>
+                        </Style>
+                    </ListBox.ItemContainerStyle>
+                </ListBox>
+            </Grid>
+        </ScrollViewer>
+    </DockPanel>
+</UserControl>

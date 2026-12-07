@@ -235,6 +235,31 @@ public sealed class DbcSignal : DbcObject
         return false;
     }
 
+    /// <summary>
+    /// The payload bits this signal covers, as DBC bit numbers (byte × 8 + bit, bit 0 the lowest), from the
+    /// least significant bit of the value up. Empty when the signal is malformed.
+    /// </summary>
+    public IReadOnlyList<int> BitPositions()
+    {
+        if (Length is < 1 or > 64 || StartBit < 0) return [];
+        var bits = new int[Length];
+        if (ByteOrder == SignalByteOrder.LittleEndian)
+        {
+            for (int i = 0; i < Length; i++) bits[i] = StartBit + i;
+            return bits;
+        }
+
+        // Motorola: StartBit is the most significant bit; walk down to the least.
+        int bit = StartBit;
+        for (int i = Length - 1; i >= 0; i--)
+        {
+            bits[i] = bit;
+            bit = NextMotorolaBit(bit);
+        }
+
+        return bits;
+    }
+
     public override string ToString() => Name;
 
     private bool IsActive(ReadOnlySpan<byte> data, int depth)
@@ -325,6 +350,18 @@ public sealed class DbcMessage : DbcObject
     public DbcSignal? FindSignal(string name) => _signals.Find(s => s.Name == name);
 
     internal void AddSignal(DbcSignal signal) => _signals.Add(signal);
+
+    internal void InsertSignal(int index, DbcSignal signal) => _signals.Insert(index, signal);
+
+    internal int RemoveSignal(DbcSignal signal)
+    {
+        int at = _signals.IndexOf(signal);
+        if (at >= 0) _signals.RemoveAt(at);
+        return at;
+    }
+
+    /// <summary>Whether this message is the same frame as <paramref name="other"/>: same ID, same ID length, same bus type.</summary>
+    internal bool SameFrame(DbcMessage other) => other.Id == Id && other.IsExtended == IsExtended && other.IsLin == IsLin;
 
     /// <summary>Every signal present in this payload, in DBC order. Signals that do not fit are left out.</summary>
     public List<DecodedSignal> Decode(ReadOnlySpan<byte> data)

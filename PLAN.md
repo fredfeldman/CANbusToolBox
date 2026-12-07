@@ -1,6 +1,6 @@
 # CANbus Tool Box — Plan
 
-Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; Phase 8 (F1 several channels, F2 signal export) done 2026-12-05; next the open Phase 7 points and the rest of the feature backlog.
+Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; Phase 8 (F1 several channels, F2 signal export) done 2026-12-05; Phase 9 (F5, F6, F17: reverse engineering) done 2026-12-06; next the open Phase 7 points and the rest of the feature backlog.
 
 ## Decisions so far
 
@@ -180,6 +180,15 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Limits: one set of DBC/LDF files for all channels; scripts and the transmit list send on the active channel only; ASC and other classic formats still leave LIN frames out when recording.
 - 411 tests (13 new in `Phase8Tests.cs`). Checked in the app with the CAN and LIN demo devices together: picker, Ch columns, per-channel status, closing the active channel (fixed: the picker cleared the active channel when its item was removed), Disconnect all, export of the trace to CSV and MF4 and of a recorded log to CSV; settings files untouched.
 
+## Phase 9 — reverse engineering (2026-12-06)
+
+- **F5, Bits tab.** `BitActivity` (Core, a frame sink) keeps per ID and channel the latest payload (up to 64 bytes) and per bit a change count and the time of the last change; Notch marks every bit changed so far as noise, Reset counts starts the counts again. The tab lists IDs with changing bytes highlighted for 1 s (the "now" is the newest frame, so an opened log behaves like a live bus), and the selected ID as a bit grid: value, heat map (log scale against the busiest bit), recent-change frame, notched bits greyed, DBC signals in the tooltip. Bits selected in the grid show their raw value and can become a signal. Per ID has Show bits and Define signal… (buttons and context menu).
+- **F6, DBC editing.** `DbcWriter` writes a database back as a DBC file, keeping everything the parser reads; a file read, written and read again is the same (tested on demo.dbc and a file with extended multiplexing, floats, enum/hex/string attributes, multi-line comments, quotes and backslashes). `DbcEdit` adds, replaces and removes messages and signals, checking them first (names, unique IDs, fit in the payload, float lengths, multiplexor rules) and returning a new database, which the app puts in the DBC set in place of the old one, so decoding threads never see a half-edited database. Replacing a signal keeps its place, receivers, attributes and extended multiplexing; renaming a multiplexor takes its signals along. The DBC tab: file picker, Save, New DBC…, message list and form, signal list and form, and a layout grid coloured by signal over the latest payload. Closing with unsaved changes asks Yes/No/Cancel.
+- **F17, Compare tab.** `LogComparison` (Core) reads two frame sequences once each, keeping per ID the AND and OR of all payloads, frame counts, lengths and times, and classifies each bit (constant same, constant different, changes only in A, only in B, in both, absent) and each ID (only in A/B, bits differ, timing or length, same). Results by ID with a readable summary ("changes only in B: 1.5 · differs: 2.4 (A 0, B 1)") and a coloured bit grid.
+- A shared `BitGrid` control (a ListBox in a byte × bit grid, extended selection) shows the bits in all three tabs; Define signal from any of them opens the DBC tab with the message added and the form filled.
+- Limits: LDF files are not editable; the DBC writer drops environment variables, signal groups and signal types (the parser skips them); a DBC edit replaces the database, so plots restart like after loading a file; the compare tab holds no frames, so it shows no values over time.
+- 442 tests (31 new in `Phase9Tests.cs`). Checked in the app with the demo device: Per ID → Show bits, the sniffer and heat map, Notch and Changing only, Shift-selecting the CoolantTemp byte (raw 0x82), New DBC…, Define signal (message MSG_0C0 added, form filled), Apply, a refused signal that does not fit, a message added by hand, Save (file checked), Compare of two recorded logs (the sent ID 7AB only in B), the close prompt (Cancel stays, No closes without saving); settings files untouched. Fixed while checking: the bit layout had no room in the DBC tab, and group box titles dropped underscores (WPF access keys).
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -192,8 +201,8 @@ High value, moderate effort:
 | F2 | ✓ Export decoded signals to CSV/MF4 (Phase 8) | The usual hand-off to Excel, MATLAB, asammdf | S |
 | F3 | Logging triggers, pre-trigger ring buffer, file splitting by size/time | Long unattended runs, catching rare faults | M |
 | F4 | Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
-| F5 | Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
-| F6 | Save and edit DBC files; define a signal from the Per ID view | Reverse engineering, fixing vendor DBCs | M |
+| F5 | ✓ (Phase 9) Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
+| F6 | ✓ (Phase 9) Save and edit DBC files; define a signal from the Per ID view | Reverse engineering, fixing vendor DBCs | M |
 | F7 | Headless command line: record, convert (asc→blf, mf4→csv), replay, run script | Bench PCs and CI; core, logging and scripting are already UI-free | M |
 | F8 | Test sequences with pass/fail and JUnit/HTML reports | Turns the tool into a test bench | M |
 | F9 | Bitrate auto-detect (listen-only at each standard rate) | Plugging into an unknown bus | S–M |
@@ -209,11 +218,11 @@ High value, large effort:
 | F14 | DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
 | F15 | ODX/PDX, or a simpler DID/DTC text database | DIDs and DTCs by name instead of raw bytes | L |
 | F16 | More adapters: Intrepid (icsneo), Ixxat (VCI), ZLG | Broader hardware | M each |
-| F17 | Compare two logs: IDs and bits that differ | Key reverse-engineering workflow | M |
+| F17 | ✓ (Phase 9) Compare two logs: IDs and bits that differ | Key reverse-engineering workflow | M |
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 8: F3, F5, F6 for reverse-engineering users, then F7 and F8 for automation; F12 and F14 are the biggest professional gaps and F13 the biggest single item.
+Suggested order after Phase 9: F3 for long unattended logging, then F7 and F8 for automation; F12 and F14 are the biggest professional gaps and F13 the biggest single item.
 
 ## Notes on adapters
 

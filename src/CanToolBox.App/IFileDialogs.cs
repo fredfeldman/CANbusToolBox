@@ -23,6 +23,12 @@ public interface IFileDialogs
 
     /// <summary>Asks where to export decoded signals; the file type chosen picks the format. Null when cancelled.</summary>
     SignalExportTarget? PickSignalExport(string suggestedName);
+
+    /// <summary>Asks where to create a new DBC file; null when cancelled.</summary>
+    string? PickDbcToSave(string suggestedName);
+
+    /// <summary>Asks whether to save changed DBC files before closing: true to save, false to drop the changes, null to stay open.</summary>
+    bool? AskToSaveDbcChanges(IReadOnlyList<string> files);
 }
 
 /// <summary>Where and how to export decoded signals.</summary>

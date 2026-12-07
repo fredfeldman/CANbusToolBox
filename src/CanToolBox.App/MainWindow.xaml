@@ -5,6 +5,9 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:CanToolBox.App"
         xmlns:signals="clr-namespace:CanToolBox.App.Signals"
+        xmlns:bits="clr-namespace:CanToolBox.App.Bits"
+        xmlns:dbced="clr-namespace:CanToolBox.App.DbcEditor"
+        xmlns:cmp="clr-namespace:CanToolBox.App.Compare"
         xmlns:avalon="http://icsharpcode.net/sharpdevelop/avalonedit"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
@@ -164,7 +167,14 @@
                     </DataGrid>
                 </TabItem>
                 <TabItem Header="Per ID">
-                    <DataGrid x:Name="MessageGrid" ItemsSource="{Binding MessageRows}"
+                    <DockPanel>
+                    <WrapPanel DockPanel.Dock="Top" Margin="2,2,2,4">
+                        <Button Content="Show bits" Padding="8,2" Command="{Binding ShowBitsCommand}"
+                                ToolTip="Open the selected ID in the Bits tab: which bits change, and how often" />
+                        <Button Content="Define signal…" Margin="4,0,0,0" Padding="8,2" Command="{Binding DefineSignalForRowCommand}"
+                                ToolTip="Start a DBC signal for the selected ID in the DBC tab (adds the message when the DBC has none)" />
+                    </WrapPanel>
+                    <DataGrid x:Name="MessageGrid" ItemsSource="{Binding MessageRows}" SelectedItem="{Binding SelectedMessageRow}"
                               AutoGenerateColumns="False" IsReadOnly="True"
                               CanUserAddRows="False" CanUserDeleteRows="False" HeadersVisibility="Column"
                               GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6"
@@ -187,7 +197,77 @@
                             <DataGridTextColumn Header="Data" Binding="{Binding Data}" Width="240" />
                             <DataGridTextColumn Header="Signals" Binding="{Binding Signals}" Width="*" />
                         </DataGrid.Columns>
+                        <DataGrid.ContextMenu>
+                            <ContextMenu>
+                                <MenuItem Header="Show bits" Command="{Binding ShowBitsCommand}" />
+                                <MenuItem Header="Define signal…" Command="{Binding DefineSignalForRowCommand}" />
+                            </ContextMenu>
+                        </DataGrid.ContextMenu>
                     </DataGrid>
+                    </DockPanel>
+                </TabItem>
+                <TabItem x:Name="BitsTab" Header="Bits" DataContext="{Binding Bits}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MinWidth="300" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="330" MinWidth="300" />
+                        </Grid.ColumnDefinitions>
+                        <DockPanel>
+                            <WrapPanel DockPanel.Dock="Top" Margin="2,2,2,4">
+                                <Button Content="Notch" Padding="8,2" Command="{Binding NotchCommand}"
+                                        ToolTip="Ignore every bit that has changed so far (counters, checksums, noise). Then do the action you are looking for: only its bits light up." />
+                                <Button Content="Clear notch" Margin="4,0,0,0" Padding="8,2" Command="{Binding ClearNotchCommand}" />
+                                <Button Content="Reset counts" Margin="4,0,0,0" Padding="8,2" Command="{Binding ResetCountsCommand}"
+                                        ToolTip="Start the change counts and the heat map again" />
+                                <CheckBox Content="Changing only" Margin="10,0,0,0" VerticalAlignment="Center" IsChecked="{Binding ChangingOnly}"
+                                          ToolTip="List only IDs with a bit (not notched) that changed in the last 10 s" />
+                                <TextBlock Style="{StaticResource Label}" Foreground="Gray" Text="Bytes light up while they change" />
+                            </WrapPanel>
+                            <DataGrid x:Name="SnifferGrid" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}"
+                                      AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
+                                      HeadersVisibility="Column" GridLinesVisibility="None" FontFamily="Consolas" FontSize="12"
+                                      EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" AutomationProperties.Name="Sniffer">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
+                                    <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" />
+                                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="130" />
+                                    <DataGridTextColumn Header="Frames" Binding="{Binding Frames, StringFormat={}{0:N0}}" Width="80" />
+                                    <DataGridTextColumn Header="Changing bits" Binding="{Binding ChangingBits}" Width="90" />
+                                    <DataGridTemplateColumn Header="Data" Width="*">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <ItemsControl ItemsSource="{Binding Bytes}" Focusable="False">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <StackPanel Orientation="Horizontal" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <TextBlock Text="{Binding Text}" Background="{Binding Background}" Padding="2,0" Margin="0,0,2,0" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                        <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" />
+                        <DockPanel Grid.Column="2" Margin="4">
+                            <TextBlock DockPanel.Dock="Top" Text="{Binding DetailText}" TextWrapping="Wrap" Margin="0,0,0,4" />
+                            <TextBlock DockPanel.Dock="Top" Foreground="Gray" TextWrapping="Wrap" Margin="0,0,0,4"
+                                       Text="Colour: how often a bit changed. Blue frame: changed in the last second. Grey: notched. Hover for details." />
+                            <StackPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+                                <TextBlock Text="{Binding SelectionText}" TextWrapping="Wrap" />
+                                <Button Content="Define signal from selected bits…" HorizontalAlignment="Left" Margin="0,4,0,0" Padding="8,2"
+                                        Command="{Binding DefineSignalCommand}" />
+                            </StackPanel>
+                            <bits:BitGrid Cells="{Binding Cells}" GridName="Bit heat map" />
+                        </DockPanel>
+                    </Grid>
                 </TabItem>
                 <TabItem Header="Signals">
                     <DockPanel>
@@ -244,6 +324,224 @@
                         <signals:SignalPlot x:Name="Plot" Signals="{Binding PlottedSignals}" WindowSeconds="{Binding PlotWindow.Seconds}"
                                             EndNs="{Binding PlotEndNs}" TimeBaseNs="{Binding TimeBaseNs}" />
                     </DockPanel>
+                </TabItem>
+                <TabItem x:Name="DbcTab" Header="DBC" DataContext="{Binding DbcEditor}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="250" MinWidth="180" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="*" MinWidth="300" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="300" MinWidth="280" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="Padding" Value="8,2" />
+                            </Style>
+                            <Style TargetType="TextBox">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="VerticalContentAlignment" Value="Center" />
+                            </Style>
+                            <Style TargetType="TextBlock" x:Key="FormLabel">
+                                <Setter Property="VerticalAlignment" Value="Center" />
+                                <Setter Property="Margin" Value="2,0,6,0" />
+                            </Style>
+                        </Grid.Resources>
+                        <!-- Files and messages -->
+                        <DockPanel Margin="4">
+                            <WrapPanel DockPanel.Dock="Top">
+                                <ComboBox Width="150" ItemsSource="{Binding Files}" SelectedItem="{Binding SelectedFile}" AutomationProperties.Name="DBC file" Margin="2" />
+                                <Button Content="Save" Command="{Binding SaveCommand}" AutomationProperties.Name="Save DBC" ToolTip="Write the file (● marks changes not saved yet)" />
+                                <Button Content="New DBC…" Command="{Binding NewFileCommand}" ToolTip="Create an empty DBC file and load it" />
+                            </WrapPanel>
+                            <WrapPanel DockPanel.Dock="Bottom">
+                                <Button Content="New message" Command="{Binding NewMessageCommand}" />
+                                <Button Content="Remove message" Command="{Binding RemoveMessageCommand}" />
+                            </WrapPanel>
+                            <ListBox ItemsSource="{Binding Messages}" SelectedItem="{Binding SelectedMessage}" FontFamily="Consolas" AutomationProperties.Name="DBC messages" />
+                        </DockPanel>
+                        <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" />
+                        <!-- Message form, signals and layout -->
+                        <DockPanel Grid.Column="2" Margin="4">
+                            <GroupBox DockPanel.Dock="Top" Padding="4">
+                                <GroupBox.Header>
+                                    <TextBlock Text="{Binding MessageFormTitle}" />
+                                </GroupBox.Header>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Style="{StaticResource FormLabel}" Text="ID (hex)" />
+                                    <DockPanel Grid.Column="1">
+                                        <CheckBox DockPanel.Dock="Right" Content="29-bit" VerticalAlignment="Center" IsChecked="{Binding MessageExtended}" />
+                                        <TextBox Text="{Binding MessageId, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" AutomationProperties.Name="Message ID" />
+                                    </DockPanel>
+                                    <TextBlock Grid.Column="2" Style="{StaticResource FormLabel}" Text="Name" />
+                                    <TextBox Grid.Column="3" Text="{Binding MessageName, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Message name" />
+                                    <TextBlock Grid.Row="1" Style="{StaticResource FormLabel}" Text="Size (bytes)" />
+                                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding MessageSize, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Message size" />
+                                    <TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource FormLabel}" Text="Cycle (ms)" />
+                                    <TextBox Grid.Row="1" Grid.Column="3" Text="{Binding MessageCycle, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Message cycle" />
+                                    <TextBlock Grid.Row="2" Style="{StaticResource FormLabel}" Text="Sender" />
+                                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding MessageTransmitter, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Message sender" />
+                                    <TextBlock Grid.Row="2" Grid.Column="2" Style="{StaticResource FormLabel}" Text="Comment" />
+                                    <TextBox Grid.Row="2" Grid.Column="3" Text="{Binding MessageComment, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Message comment" />
+                                    <Button Grid.Row="3" Grid.Column="3" HorizontalAlignment="Right" Content="Apply" Command="{Binding ApplyMessageCommand}" AutomationProperties.Name="Apply message" />
+                                </Grid>
+                            </GroupBox>
+                            <WrapPanel DockPanel.Dock="Bottom">
+                                <Button Content="New signal" Command="{Binding NewSignalCommand}" />
+                                <Button Content="Remove signal" Command="{Binding RemoveSignalCommand}" />
+                            </WrapPanel>
+                            <Grid Margin="0,4,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" MinWidth="200" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <DataGrid ItemsSource="{Binding Signals}" SelectedItem="{Binding SelectedSignal}" Margin="0,0,6,0"
+                                      AutoGenerateColumns="False" IsReadOnly="True" HeadersVisibility="Column" GridLinesVisibility="None"
+                                      CanUserAddRows="False" AutomationProperties.Name="DBC signals" FontSize="12">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Signal" Binding="{Binding Name}" Width="150" />
+                                    <DataGridTextColumn Header="Bits" Binding="{Binding Bits}" Width="140" />
+                                    <DataGridTextColumn Header="Scale" Binding="{Binding Scale}" Width="100" />
+                                    <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="50" />
+                                    <DataGridTextColumn Header="Mux" Binding="{Binding Mux}" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                            <DockPanel Grid.Column="1" Width="310">
+                                <DockPanel DockPanel.Dock="Top">
+                                    <Button DockPanel.Dock="Right" Content="Use selected bits" Command="{Binding UseSelectedBitsCommand}"
+                                            ToolTip="Put the bits selected below (click, Shift+click) into the signal form" />
+                                    <TextBlock Foreground="Gray" TextWrapping="Wrap" VerticalAlignment="Center" Text="A colour per signal; the latest payload" />
+                                </DockPanel>
+                                <bits:BitGrid Cells="{Binding Layout}" GridName="Message layout" />
+                            </DockPanel>
+                            </Grid>
+                        </DockPanel>
+                        <GridSplitter Grid.Column="3" Width="5" HorizontalAlignment="Stretch" />
+                        <!-- Signal form -->
+                        <ScrollViewer Grid.Column="4" VerticalScrollBarVisibility="Auto" Margin="4">
+                            <GroupBox Padding="4">
+                                <GroupBox.Header>
+                                    <TextBlock Text="{Binding SignalFormTitle}" />
+                                </GroupBox.Header>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                        <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                        <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Style="{StaticResource FormLabel}" Text="Name" />
+                                    <TextBox Grid.Column="1" Text="{Binding SignalName, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal name" />
+                                    <TextBlock Grid.Row="1" Style="{StaticResource FormLabel}" Text="Start bit" />
+                                    <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding SignalStart, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal start bit" />
+                                    <TextBlock Grid.Row="2" Style="{StaticResource FormLabel}" Text="Length" />
+                                    <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding SignalLength, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal length" />
+                                    <TextBlock Grid.Row="3" Style="{StaticResource FormLabel}" Text="Byte order" />
+                                    <ComboBox Grid.Row="3" Grid.Column="1" Margin="2" ItemsSource="{x:Static dbced:DbcEditorViewModel.ByteOrders}" SelectedItem="{Binding SignalByteOrder}" AutomationProperties.Name="Signal byte order" />
+                                    <TextBlock Grid.Row="4" Style="{StaticResource FormLabel}" Text="Type" />
+                                    <ComboBox Grid.Row="4" Grid.Column="1" Margin="2" ItemsSource="{x:Static dbced:DbcEditorViewModel.ValueTypes}" SelectedItem="{Binding SignalValueType}" AutomationProperties.Name="Signal type" />
+                                    <CheckBox Grid.Row="5" Grid.Column="1" Margin="2" Content="Signed" IsChecked="{Binding SignalSigned}" />
+                                    <TextBlock Grid.Row="6" Style="{StaticResource FormLabel}" Text="Factor" />
+                                    <TextBox Grid.Row="6" Grid.Column="1" Text="{Binding SignalFactor, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal factor" />
+                                    <TextBlock Grid.Row="7" Style="{StaticResource FormLabel}" Text="Offset" />
+                                    <TextBox Grid.Row="7" Grid.Column="1" Text="{Binding SignalOffset, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal offset" />
+                                    <TextBlock Grid.Row="8" Style="{StaticResource FormLabel}" Text="Minimum" />
+                                    <TextBox Grid.Row="8" Grid.Column="1" Text="{Binding SignalMinimum, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal minimum" />
+                                    <TextBlock Grid.Row="9" Style="{StaticResource FormLabel}" Text="Maximum" />
+                                    <TextBox Grid.Row="9" Grid.Column="1" Text="{Binding SignalMaximum, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal maximum" />
+                                    <TextBlock Grid.Row="10" Style="{StaticResource FormLabel}" Text="Unit" />
+                                    <TextBox Grid.Row="10" Grid.Column="1" Text="{Binding SignalUnit, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal unit" />
+                                    <TextBlock Grid.Row="11" Style="{StaticResource FormLabel}" Text="Multiplexing" />
+                                    <ComboBox Grid.Row="11" Grid.Column="1" Margin="2" ItemsSource="{x:Static dbced:DbcEditorViewModel.MultiplexRoles}" SelectedItem="{Binding SignalMultiplexing}" AutomationProperties.Name="Signal multiplexing" />
+                                    <TextBlock Grid.Row="12" Style="{StaticResource FormLabel}" Text="Mux value" />
+                                    <TextBox Grid.Row="12" Grid.Column="1" Text="{Binding SignalMultiplexValue, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal multiplexor value"
+                                             ToolTip="For a multiplexed signal: the multiplexor value it is present for" />
+                                    <TextBlock Grid.Row="13" Style="{StaticResource FormLabel}" Text="Values" />
+                                    <TextBox Grid.Row="13" Grid.Column="1" Text="{Binding SignalValues, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal values"
+                                             ToolTip="Value descriptions: 0=Off; 1=On" />
+                                    <TextBlock Grid.Row="14" Style="{StaticResource FormLabel}" Text="Comment" />
+                                    <TextBox Grid.Row="14" Grid.Column="1" Text="{Binding SignalComment, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal comment" />
+                                    <TextBlock Grid.Row="15" Grid.ColumnSpan="2" Text="{Binding SignalCheck}" TextWrapping="Wrap" Foreground="Gray" Margin="2,4" />
+                                    <Button Grid.Row="16" Grid.Column="1" HorizontalAlignment="Right" Content="Apply" Command="{Binding ApplySignalCommand}" AutomationProperties.Name="Apply signal" />
+                                </Grid>
+                            </GroupBox>
+                        </ScrollViewer>
+                    </Grid>
+                </TabItem>
+                <TabItem x:Name="CompareTab" Header="Compare" DataContext="{Binding Compare}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" MinWidth="300" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="330" MinWidth="300" />
+                        </Grid.ColumnDefinitions>
+                        <DockPanel>
+                            <Grid DockPanel.Dock="Top" Margin="2,2,2,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition /><RowDefinition /><RowDefinition />
+                                </Grid.RowDefinitions>
+                                <TextBlock Style="{StaticResource Label}" Text="A (without)" />
+                                <TextBox Grid.Column="1" Margin="2" Text="{Binding PathA, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Log A" />
+                                <Button Grid.Column="2" Margin="2" Padding="8,2" Content="Log A…" Command="{Binding PickACommand}" />
+                                <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="B (with)" />
+                                <TextBox Grid.Row="1" Grid.Column="1" Margin="2" Text="{Binding PathB, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Log B" />
+                                <Button Grid.Row="1" Grid.Column="2" Margin="2" Padding="8,2" Content="Log B…" Command="{Binding PickBCommand}" />
+                                <WrapPanel Grid.Row="2" Grid.ColumnSpan="3">
+                                    <Button Margin="2" Padding="8,2" Content="Compare" Command="{Binding CompareCommand}" AutomationProperties.Name="Compare logs" />
+                                    <CheckBox Margin="8,0,0,0" VerticalAlignment="Center" Content="Ignore channel" IsChecked="{Binding IgnoreChannel}"
+                                              ToolTip="Match an ID on any channel (logs made on different adapters)" />
+                                    <CheckBox Margin="8,0,0,0" VerticalAlignment="Center" Content="Differences only" IsChecked="{Binding DifferencesOnly}" />
+                                    <TextBlock Style="{StaticResource Label}" Text="{Binding SummaryText}" />
+                                </WrapPanel>
+                            </Grid>
+                            <DataGrid ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow}" AutoGenerateColumns="False" IsReadOnly="True"
+                                      CanUserAddRows="False" HeadersVisibility="Column" GridLinesVisibility="None" FontSize="12"
+                                      EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True" AutomationProperties.Name="Comparison">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="32" />
+                                    <DataGridTextColumn Header="ID" Binding="{Binding Id}" Width="80" FontFamily="Consolas" />
+                                    <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="120" />
+                                    <DataGridTextColumn Header="Frames A" Binding="{Binding FramesA, StringFormat={}{0:N0}}" Width="70" />
+                                    <DataGridTextColumn Header="Frames B" Binding="{Binding FramesB, StringFormat={}{0:N0}}" Width="70" />
+                                    <DataGridTextColumn Header="Cycle A ms" Binding="{Binding CycleA}" Width="75" />
+                                    <DataGridTextColumn Header="Cycle B ms" Binding="{Binding CycleB}" Width="75" />
+                                    <DataGridTextColumn Header="Result" Binding="{Binding Result}" Width="110" />
+                                    <DataGridTextColumn Header="Bits (byte.bit)" Binding="{Binding Bits}" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </DockPanel>
+                        <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" />
+                        <DockPanel Grid.Column="2" Margin="4">
+                            <TextBlock DockPanel.Dock="Top" Text="{Binding DetailText}" TextWrapping="Wrap" Margin="0,0,0,4" />
+                            <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,4">
+                                <Border Background="{x:Static cmp:CompareViewModel.OnlyA}" Padding="4,0" Margin="0,0,4,2"><TextBlock Text="changes only in A" /></Border>
+                                <Border Background="{x:Static cmp:CompareViewModel.OnlyB}" Padding="4,0" Margin="0,0,4,2"><TextBlock Text="changes only in B" /></Border>
+                                <Border Background="{x:Static cmp:CompareViewModel.Differs}" Padding="4,0" Margin="0,0,4,2"><TextBlock Text="constant, differs (A/B)" /></Border>
+                                <Border Background="{x:Static cmp:CompareViewModel.Both}" Padding="4,0" Margin="0,0,4,2"><TextBlock Text="changes in both" /></Border>
+                            </WrapPanel>
+                            <Button DockPanel.Dock="Bottom" Content="Define signal from selected bits…" HorizontalAlignment="Left" Margin="0,4,0,0" Padding="8,2"
+                                    Command="{Binding DefineSignalCommand}" />
+                            <bits:BitGrid Cells="{Binding Cells}" GridName="Compared bits" />
+                        </DockPanel>
+                    </Grid>
                 </TabItem>
                 <TabItem Header="Scripts" DataContext="{Binding Scripts}">
                     <Grid>

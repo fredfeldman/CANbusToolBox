@@ -30,6 +30,10 @@ public partial class MainWindow : Window, IFileDialogs
             if (PlotTab.IsSelected) Plot.InvalidateVisual();
         };
         WireScriptEditor(_viewModel.Scripts);
+        _viewModel.TabRequested += (_, name) =>
+        {
+            if (FindName(name) is System.Windows.Controls.TabItem tab) tab.IsSelected = true;
+        };
     }
 
     /// <summary>AvalonEdit's text is not a bindable property, so the editor and the view model are kept in step here.</summary>
@@ -164,6 +168,35 @@ public partial class MainWindow : Window, IFileDialogs
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
+    public string? PickDbcToSave(string suggestedName)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = "Create a DBC file",
+            Filter = "DBC files (*.dbc)|*.dbc",
+            FileName = suggestedName,
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
+    public bool? AskToSaveDbcChanges(IReadOnlyList<string> files)
+    {
+        MessageBoxResult answer = MessageBox.Show(
+            this,
+            $"Save the changes to {string.Join(", ", files)}?",
+            "CANbus Tool Box",
+            MessageBoxButton.YesNoCancel,
+            MessageBoxImage.Question);
+        return answer switch
+        {
+            MessageBoxResult.Yes => true,
+            MessageBoxResult.No => false,
+            _ => null,
+        };
+    }
+
     public string? PickDbcToOpen()
     {
         string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");
@@ -193,6 +226,15 @@ public partial class MainWindow : Window, IFileDialogs
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
         if (_closingDone) return;
+        if (!_closing && _viewModel.DbcEditor.HasUnsavedChanges)
+        {
+            bool? save = AskToSaveDbcChanges(_viewModel.DbcEditor.UnsavedFiles);
+            if (save is null || (save == true && !_viewModel.DbcEditor.SaveAll()))
+            {
+                e.Cancel = true;
+                return;
+            }
+        }
 
         // Close the adapter cleanly (an SLCAN device gets its close command) and finish any recording first.
         e.Cancel = true;

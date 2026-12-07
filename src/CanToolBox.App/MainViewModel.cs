@@ -11,7 +11,10 @@ using CanToolBox.Adapters.Plin;
 using CanToolBox.Adapters.Slcan;
 using CanToolBox.Adapters.Vector;
 using CanToolBox.Adapters.Virtual;
+using CanToolBox.App.Bits;
 using CanToolBox.App.CanOpen;
+using CanToolBox.App.Compare;
+using CanToolBox.App.DbcEditor;
 using CanToolBox.App.Diagnostics;
 using CanToolBox.App.Monitor;
 using CanToolBox.App.Scripts;
@@ -68,6 +71,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly FrameDispatcher _dispatcher = new();
     private readonly TraceBuffer _trace = new(1_000_000);
     private readonly MessageStatistics _stats = new();
+    private readonly BitActivity _bits = new();
     private readonly BusLoadMeter _load = new();
     private readonly TrafficCounters _counters = new();
     private readonly Dictionary<MessageKey, MessageRow> _messageRows = [];
@@ -121,6 +125,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         ];
         _dispatcher.AddSink(_trace);
         _dispatcher.AddSink(_stats);
+        _dispatcher.AddSink(_bits);
         _dispatcher.AddSink(_load);
         _dispatcher.AddSink(_counters);
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(50), DispatcherPriority.Background, (_, _) => OnTick(), Dispatcher.CurrentDispatcher);
@@ -136,6 +141,17 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Diagnostics = new DiagnosticsViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
         _canOpen = new CanOpenViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
 
+        // Reverse engineering: the Bits tab, the DBC editor and the log comparison all end in "define a signal here".
+        Bits = new BitsViewModel(_bits, _dbc, text => StatusText = text, (key, first, last, length) => _ = DefineSignalAsync(key, first, last, length));
+        Compare = new CompareViewModel(dialogs, _dbc, text => StatusText = text, (key, first, last, length) => _ = DefineSignalAsync(key, first, last, length));
+        DbcEditor = new DbcEditorViewModel(
+            () => [.. _dbcByPath],
+            ReplaceDbc,
+            path => LoadDbcAsync(path),
+            LatestPayload,
+            dialogs,
+            text => StatusText = text);
+
         // No disconnecting in the middle of a flash or another diagnostic job.
         Diagnostics.PropertyChanged += (_, e) =>
         {
@@ -149,6 +165,63 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The CANopen tab.</summary>
     public CanOpenViewModel CanOpen => _canOpen;
+
+    /// <summary>The Bits tab: the sniffer and each identifier's bit heat map.</summary>
+    public BitsViewModel Bits { get; }
+
+    /// <summary>The DBC tab: editing and saving DBC files.</summary>
+    public DbcEditorViewModel DbcEditor { get; }
+
+    /// <summary>The Compare tab: two logs side by side.</summary>
+    public CompareViewModel Compare { get; }
+
+    /// <summary>Asks the window to show a tab, by its x:Name.</summary>
+    public event EventHandler<string>? TabRequested;
+
+    /// <summary>The row selected in the Per ID list.</summary>
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(ShowBitsCommand), nameof(DefineSignalForRowCommand))]
+    public partial MessageRow? SelectedMessageRow { get; set; }
+
+    private bool HasDataRow() => SelectedMessageRow is { Key.Id: not uint.MaxValue };
+
+    /// <summary>Shows the selected Per ID row in the Bits tab.</summary>
+    [RelayCommand(CanExecute = nameof(HasDataRow))]
+    private void ShowBits()
+    {
+        if (SelectedMessageRow is not { } row) return;
+        Bits.Show(KeyOf(row.Key));
+        TabRequested?.Invoke(this, "BitsTab");
+    }
+
+    /// <summary>Starts a signal for the selected Per ID row in the DBC tab (the first byte; change it there).</summary>
+    [RelayCommand(CanExecute = nameof(HasDataRow))]
+    private async Task DefineSignalForRowAsync()
+    {
+        if (SelectedMessageRow is not { } row) return;
+        FrameIdKey key = KeyOf(row.Key);
+        int length = _bits.Snapshot(key)?.Data.Length ?? 8;
+        await DefineSignalAsync(key, 0, Math.Min(7, Math.Max(0, (length * 8) - 1)), length);
+    }
+
+    private static FrameIdKey KeyOf(MessageKey k) => new(k.Channel, k.Id, k.Extended, k.Format == FrameFormat.Lin);
+
+    private async Task DefineSignalAsync(FrameIdKey key, int first, int last, int length)
+    {
+        if (await DbcEditor.DefineSignalAsync(key, first, last, length)) TabRequested?.Invoke(this, "DbcTab");
+    }
+
+    /// <summary>Puts an edited database in place of the one loaded from <paramref name="path"/>.</summary>
+    private void ReplaceDbc(string path, DbcDatabase edited)
+    {
+        DbcDatabase old = _dbcByPath[path];
+        _dbcByPath[path] = edited;
+        _dbc.Replace(old, edited);
+    }
+
+    /// <summary>The newest payload of a CAN ID on any channel, for the DBC tab's layout.</summary>
+    private byte[]? LatestPayload(uint id, bool extended) =>
+        _bits.Snapshot().Where(s => !s.Key.Lin && s.Key.Id == id && s.Key.Extended == extended).MaxBy(s => s.LastFrameNs)?.Data;
 
     /// <summary>A socketcand or cannelloni URL typed in to add as a device.</summary>
     [ObservableProperty]
@@ -477,9 +550,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         try
         {
             DbcDatabase db = await Task.Run(() => Path.GetExtension(path).Equals(".ldf", StringComparison.OrdinalIgnoreCase) ? LdfParser.Load(path) : DbcParser.Load(path));
-            if (_dbcByPath.TryGetValue(path, out DbcDatabase? old)) _dbc.Replace(old, db);
-            else _dbc.Add(db);
+            // In the map before the set raises its change, so the DBC tab lists the file.
+            _dbcByPath.TryGetValue(path, out DbcDatabase? old);
             _dbcByPath[path] = db;
+            DbcEditor.OnFileReloaded(path);
+            if (old is not null) _dbc.Replace(old, db);
+            else _dbc.Add(db);
             if (remember && !_settings.DbcFiles.Contains(path, StringComparer.OrdinalIgnoreCase))
             {
                 _settings.DbcFiles.Add(path);
@@ -527,6 +603,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _statsVersion = -1;
         RefreshMessageRows();
         Transmit.OnDbcChanged();
+        Bits.OnDbcChanged();
+        Compare.OnDbcChanged();
+        DbcEditor.OnDbcChanged();
     }
 
     private void OnPlotToggled(SignalRow row)
@@ -898,6 +977,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 {
                     _trace.Add(frame);
                     _stats.OnFrame(frame);
+                    _bits.OnFrame(frame);
                     _counters.OnFrame(frame);
                     n++;
                 }
@@ -1092,6 +1172,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     {
         _trace.Clear();
         _stats.Clear();
+        _bits.Clear();
+        Bits.Clear();
         _counters.Reset();
         _history.Clear();
         _readSequence = _trace.TotalCount;
@@ -1157,6 +1239,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 RefreshMessageRows();
                 RefreshSignalRows();
                 Transmit.Refresh();
+                Bits.Refresh(_timeBaseNs);
+                DbcEditor.Refresh();
             }
 
             TimeBaseNs = _timeBaseNs;
