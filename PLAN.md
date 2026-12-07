@@ -189,6 +189,14 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Limits: LDF files are not editable; the DBC writer drops environment variables, signal groups and signal types (the parser skips them); a DBC edit replaces the database, so plots restart like after loading a file; the compare tab holds no frames, so it shows no values over time.
 - 442 tests (31 new in `Phase9Tests.cs`). Checked in the app with the demo device: Per ID → Show bits, the sniffer and heat map, Notch and Changing only, Shift-selecting the CoolantTemp byte (raw 0x82), New DBC…, Define signal (message MSG_0C0 added, form filled), Apply, a refused signal that does not fit, a message added by hand, Save (file checked), Compare of two recorded logs (the sent ID 7AB only in B), the close prompt (Cancel stays, No closes without saving); settings files untouched. Fixed while checking: the bit layout had no room in the DBC tab, and group box titles dropped underscores (WPF access keys).
 
+## Phase 10 — logging triggers (2026-12-07)
+
+- **F3.** `LogRecorder` takes `RecordingOptions`: a record filter, start and stop triggers, pre- and post-trigger time, re-arm, and splitting by size or time. All trigger logic runs on the recorder's writer task, in frame order, so the dispatcher only filters and queues; with triggers every frame is queued, flagged whether it goes into the file. Waiting, it keeps a pre-trigger ring (by frame time, at most 2 million frames); on the start trigger the ring goes into a new file, timed from its first frame. Files open lazily, so a time split on a quiet bus leaves no empty files; a 250 ms tick ends the post-trigger time and closes a file at its split time when no frames arrive. Size comes from the file stream's position, so it lags by the writer's buffer.
+- `FrameTrigger`: frame-filter syntax, or `[Message.]Signal op value` with a number (hex allowed) or a value-description name. A signal trigger keeps the DBC databases it was made with, so DBC edits or unloading during a recording change nothing.
+- The Recording tab (settings in settings.json under `Recording`) checks what is typed as you type, says what ● Record… will do, shows the state and the files. The status bar shows "armed, waiting for trigger", the current file, or "stopped by trigger".
+- Limits: triggers fire on a level, not an edge; no trigger combinations (AND/OR of triggers, counts, "N times within"); no ring-buffer-only mode that keeps the last N minutes without a trigger; time splits follow frame times.
+- 462 tests (20 new in `Phase10Tests.cs`). Checked in the app with the demo device: start 7AB with 1 s before, stop 7AC with 0.5 s after, re-arm: two files, each starting 1 s before 7AB and ending 0.5 s after 7AC; a 3 s split with Record only 0C0: three files of 3 s, 0C0 only; a signal trigger (`Speed > 3`) accepted with demo.dbc; settings files restored.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -199,7 +207,7 @@ High value, moderate effort:
 |---|---|---|---|
 | F1 | ✓ Several channels open at once (Phase 8) | Log powertrain and body together, gateways; the core already routes by channel | S–M |
 | F2 | ✓ Export decoded signals to CSV/MF4 (Phase 8) | The usual hand-off to Excel, MATLAB, asammdf | S |
-| F3 | Logging triggers, pre-trigger ring buffer, file splitting by size/time | Long unattended runs, catching rare faults | M |
+| F3 | ✓ (Phase 10) Logging triggers, pre-trigger ring buffer, file splitting by size/time | Long unattended runs, catching rare faults | M |
 | F4 | Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
 | F5 | ✓ (Phase 9) Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
 | F6 | ✓ (Phase 9) Save and edit DBC files; define a signal from the Per ID view | Reverse engineering, fixing vendor DBCs | M |
@@ -222,7 +230,7 @@ High value, large effort:
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 9: F3 for long unattended logging, then F7 and F8 for automation; F12 and F14 are the biggest professional gaps and F13 the biggest single item.
+Suggested order after Phase 10: F7 and F8 for automation (F7's headless recorder can reuse the Phase 10 options); F12 and F14 are the biggest professional gaps and F13 the biggest single item.
 
 ## Notes on adapters
 

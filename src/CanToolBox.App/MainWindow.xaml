@@ -543,6 +543,66 @@
                         </DockPanel>
                     </Grid>
                 </TabItem>
+                <TabItem x:Name="RecordTab" Header="Recording" DataContext="{Binding Recording}">
+                    <DockPanel Margin="4">
+                        <StackPanel DockPanel.Dock="Top">
+                            <CheckBox Content="Use these settings for ● Record…" IsChecked="{Binding UseOptions}" Margin="2,2,2,6"
+                                      AutomationProperties.Name="Use recording settings"
+                                      ToolTip="Off: ● Record… writes every frame to one file" />
+                            <Grid IsEnabled="{Binding UseOptions}" MaxWidth="900" HorizontalAlignment="Left">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="360" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="70" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition /><RowDefinition />
+                                </Grid.RowDefinitions>
+                                <TextBlock Style="{StaticResource Label}" Text="Record only" />
+                                <TextBox Grid.Column="1" Margin="2" FontFamily="Consolas" AutomationProperties.Name="Record only"
+                                         Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Which frames go into the file, in the trace filter's syntax (empty: all).&#x0a;Triggers still see every frame." />
+
+                                <TextBlock Grid.Row="1" Style="{StaticResource Label}" Text="Start trigger" />
+                                <TextBox Grid.Row="1" Grid.Column="1" Margin="2" FontFamily="Consolas" AutomationProperties.Name="Start trigger"
+                                         Text="{Binding StartTrigger, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Empty: start at once.&#x0a;A frame filter: 7DF · err · 18FEF100 ch2 · 123 data=..FF&#x0a;Or a DBC signal: EngineSpeed &gt; 3000 · EngineData.Gear == 2 · Status = Fault" />
+                                <TextBlock Grid.Row="1" Grid.Column="2" Style="{StaticResource Label}" Text="Keep before (s)" />
+                                <TextBox Grid.Row="1" Grid.Column="3" Margin="2" AutomationProperties.Name="Keep before"
+                                         Text="{Binding PreTriggerSeconds, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Seconds of traffic from before the start trigger to put in the file" />
+
+                                <TextBlock Grid.Row="2" Style="{StaticResource Label}" Text="Stop trigger" />
+                                <TextBox Grid.Row="2" Grid.Column="1" Margin="2" FontFamily="Consolas" AutomationProperties.Name="Stop trigger"
+                                         Text="{Binding StopTrigger, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Empty: record until ■ Stop recording. Same syntax as the start trigger." />
+                                <TextBlock Grid.Row="2" Grid.Column="2" Style="{StaticResource Label}" Text="Go on after (s)" />
+                                <TextBox Grid.Row="2" Grid.Column="3" Margin="2" AutomationProperties.Name="Go on after"
+                                         Text="{Binding PostTriggerSeconds, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Seconds to keep recording after the stop trigger" />
+
+                                <CheckBox Grid.Row="3" Grid.Column="1" Margin="2,4" Content="Re-arm: after the stop, wait for the start trigger again (new file)"
+                                          IsChecked="{Binding Rearm}" AutomationProperties.Name="Re-arm" />
+
+                                <TextBlock Grid.Row="4" Style="{StaticResource Label}" Text="New file every" />
+                                <StackPanel Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="4" Orientation="Horizontal">
+                                    <TextBox Width="70" Margin="2" AutomationProperties.Name="Split megabytes"
+                                             Text="{Binding SplitMegabytes, UpdateSourceTrigger=PropertyChanged}" ToolTip="Start a new file at about this size (empty: no limit)" />
+                                    <TextBlock Style="{StaticResource Label}" Text="MB   or" />
+                                    <TextBox Width="70" Margin="2" AutomationProperties.Name="Split minutes"
+                                             Text="{Binding SplitMinutes, UpdateSourceTrigger=PropertyChanged}" ToolTip="Start a new file after this many minutes (empty: no limit)" />
+                                    <TextBlock Style="{StaticResource Label}" Text="min   (files are numbered _001, _002 …)" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Margin="2,8,2,0" Foreground="Firebrick" Text="{Binding ErrorText}" TextWrapping="Wrap" />
+                            <TextBlock Margin="2,4,2,0" Text="{Binding SummaryText}" TextWrapping="Wrap" />
+                            <TextBlock Margin="2,8,2,4" FontWeight="SemiBold" Text="{Binding StateText}" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <ListBox ItemsSource="{Binding Files}" FontFamily="Consolas" AutomationProperties.Name="Recorded files" />
+                    </DockPanel>
+                </TabItem>
                 <TabItem Header="Scripts" DataContext="{Binding Scripts}">
                     <Grid>
                         <Grid.ColumnDefinitions>

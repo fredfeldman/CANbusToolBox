@@ -17,6 +17,7 @@ using CanToolBox.App.Compare;
 using CanToolBox.App.DbcEditor;
 using CanToolBox.App.Diagnostics;
 using CanToolBox.App.Monitor;
+using CanToolBox.App.Recording;
 using CanToolBox.App.Scripts;
 using CanToolBox.App.Signals;
 using CanToolBox.App.Trace;
@@ -135,6 +136,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         PlotWindow = PlotWindows[1];
         _history = new SignalHistory(_dbc);
         _dbc.Changed += (_, _) => OnDbcChanged();
+        Recording = new RecordingViewModel(_settings.Recording, _dbc);
         // The tabs and the transmit list work on the active channel.
         Transmit = new TransmitViewModel(() => ActiveChannel?.Channel, text => StatusText = text, _dbc);
         Scripts = new ScriptsViewModel(() => ActiveChannel?.Channel, _dbc, _dispatcher, text => StatusText = text);
@@ -174,6 +176,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The Compare tab: two logs side by side.</summary>
     public CompareViewModel Compare { get; }
+
+    /// <summary>The Recording tab: triggers and file splitting for ● Record.</summary>
+    public RecordingViewModel Recording { get; }
 
     /// <summary>Asks the window to show a tab, by its x:Name.</summary>
     public event EventHandler<string>? TabRequested;
@@ -586,6 +591,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void OnDbcChanged()
     {
+        Recording.Check(); // a signal trigger may now be known, or no longer
         _history.Forget();
         _historySequence = 0; // decode what the trace already holds
         _signalRows.Clear();
@@ -923,17 +929,35 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _dispatcher.RemoveSink(running);
             IsRecording = false;
             await running.DisposeAsync();
+            Recording.Show(running);
+            Recording.StateText = "Not recording.";
+            IReadOnlyList<string> files = running.Files;
+            string where = files.Count switch
+            {
+                0 => "no file (the start trigger never fired)",
+                1 => files[0],
+                _ => $"{files.Count} files, {Path.GetFileName(files[0])} to {Path.GetFileName(files[^1])}",
+            };
             StatusText = running.Error is { } err
-                ? $"Recording to {running.Path} failed: {err.Message}"
-                : $"Saved {running.Written:N0} frames to {running.Path}{SkippedNote(running.Skipped)}{DroppedNote(running.Dropped)}";
+                ? $"Recording to {running.CurrentFile ?? running.Path} failed: {err.Message}"
+                : $"Saved {running.Written:N0} frames to {where}{SkippedNote(running.Skipped)}{DroppedNote(running.Dropped)}";
             return;
         }
 
-        string? path = _dialogs.PickLogToSave("Record to", $"trace-{DateTime.Now:yyyyMMdd-HHmmss}.blf");
+        if (!Recording.TryBuild(out RecordingOptions options, out string? optionsError))
+        {
+            StatusText = $"Cannot record: {optionsError}";
+            TabRequested?.Invoke(this, "RecordTab");
+            return;
+        }
+
+        string? path = _dialogs.PickLogToSave(options.MakesSeveralFiles ? "Record to (files are numbered _001, _002 …)" : "Record to", $"trace-{DateTime.Now:yyyyMMdd-HHmmss}.blf");
         if (path is null) return;
+        Recording.Remember();
+        _settings.Save();
         try
         {
-            _recorder = LogRecorder.Start(path);
+            _recorder = LogRecorder.Start(path, options);
         }
         catch (Exception ex)
         {
@@ -943,7 +967,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         _dispatcher.AddSink(_recorder);
         IsRecording = true;
-        StatusText = $"Recording to {path}";
+        Recording.Reset();
+        Recording.Show(_recorder);
+        string how = options.Describe();
+        StatusText = options.Start is null ? $"Recording to {path}" : $"Waiting for the start trigger; recording to {path}";
+        if (how.Length > 0) StatusText += $" ({how})";
     }
 
     private bool CanOpenLog() => !IsConnected && !IsBusy;
@@ -1392,7 +1420,14 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         if (_recorder is { } r)
         {
-            counters += string.Create(CultureInfo.InvariantCulture, $"   ● REC {Path.GetFileName(r.Path)} {r.Recorded:N0}");
+            string file = Path.GetFileName(r.CurrentFile ?? r.Path);
+            counters += r.State switch
+            {
+                RecorderState.Waiting => "   ● REC armed, waiting for trigger",
+                RecorderState.Stopped => string.Create(CultureInfo.InvariantCulture, $"   ● REC stopped by trigger, {r.Written:N0} written"),
+                _ => string.Create(CultureInfo.InvariantCulture, $"   ● REC {file} {r.Written:N0}"),
+            };
+            Recording.Show(r);
             if (r.Dropped > 0) counters += $" (dropped {r.Dropped:N0})";
             if (r.Error is { } err) counters += $" FAILED: {err.Message}";
         }

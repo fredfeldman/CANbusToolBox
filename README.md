@@ -20,10 +20,22 @@ To try it without hardware, pick **Virtual: demo traffic** and press Connect. **
 
 - **Trace** shows every frame; **Per ID** shows one line per ID with count, cycle time (last, min, max, average), when the data last changed, and the latest payload.
 - The status bar shows Rx, Tx and error-frame counts, frames per second, bus load, and the error counters when the adapter reports them.
-- **Record…** writes everything received and sent to a log until you press it again. The file extension picks the format.
+- **Record…** writes everything received and sent to a log until you press it again. The file extension picks the format. The **Recording** tab changes what it does (see below).
 - **Open log…** shows a log in the Trace and Per ID tabs, with times from the start of the log. Disconnect first.
 - **Replay to bus…** sends a log onto the connected bus with its original spacing, at the speed in the Speed box, once or looping. Frames the bus cannot carry (error frames, or FD/XL when not enabled) are left out.
 - The **Log file playback…** device plays a log as if it were a live bus, so filters, Per ID, bus load and recording all work on it.
+
+### Triggered and long recordings
+
+Tick **Use these settings for ● Record…** in the **Recording** tab:
+
+- **Record only**: which frames go into the file, in the filter syntax below. The triggers still see every frame.
+- **Start trigger**: recording starts at the first frame that matches. **Keep before** puts that many seconds of the traffic before it into the file as well. Empty: start at once.
+- **Stop trigger**: recording stops at the first frame that matches, after **Go on after** seconds. Empty: record until you press ■ Stop recording.
+- A trigger is either a filter (`7DF`, `err`, `18FEF100 ch2`, `123 data=..FF`) or a condition on a signal from the loaded DBC files: `EngineSpeed > 3000`, `EngineData.Gear == 2`, `Status = Fault` (a named value, `=` or `!=` only). The operators are `=` `==` `!=` `>` `>=` `<` `<=`; values are physical values. Without a message name the signal is looked for in every message. A trigger fires while its condition is true, not only when it becomes true.
+- **Re-arm**: after the stop, wait for the start trigger again and record the next event to a new file.
+- **New file every … MB or … min**: split a long run. A file can go over the size by up to the writer's 64 KB buffer.
+- With re-arm or splitting the files are numbered after the name you pick: `trace_001.blf`, `trace_002.blf` …, skipping names already taken. The tab lists the files and shows whether the recording is waiting, recording or stopped; the settings are kept for the next session.
 
 ### Several channels
 
@@ -42,7 +54,7 @@ The **Channel** picker chooses the active channel: the one the Send box, Replay 
 
 ## Filter syntax
 
-Type into the Filter box; it applies to Trace and Per ID (the recording always gets every frame).
+Type into the Filter box; it applies to Trace and Per ID (the recording gets every frame, unless **Record only** is set in the Recording tab).
 
 | Term | Meaning |
 |---|---|
@@ -220,7 +232,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Dbc` | DBC and LDF parsers, DBC writer and edits, signal decoding and encoding, signal history for plots |
 | `src/CanToolBox.Diagnostics` | ISO-TP, UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
-| `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder, log playback device |
+| `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `tests/CanToolBox.Tests` | xUnit tests |
 | `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
