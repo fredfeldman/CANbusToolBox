@@ -99,6 +99,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private LogRecorder? _recorder;
     private CancellationTokenSource? _replayCts;
     private OpenChannel? _replayTarget;
+
+    // Channel numbers whose frames the trace, Per ID, Bits and Signals may still hold, open or closed since the last Clear.
+    private readonly HashSet<int> _shownChannels = [];
     private FrameFilter _filter = FrameFilter.All;
     private bool _traceFromFile;
     private DateTimeOffset? _logStartTime;
@@ -549,9 +552,28 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (path is not null) await LoadDbcAsync(path);
     }
 
+    /// <summary>
+    /// Before changes made in the DBC tab are dropped: asks whether to save them first. False when the user cancels or
+    /// saving failed, so nothing should be dropped.
+    /// </summary>
+    private bool MayDropDbcEdits(IReadOnlyList<string> paths)
+    {
+        var unsaved = paths.Where(DbcEditor.IsUnsaved).ToList();
+        if (unsaved.Count == 0) return true;
+        bool? save = _dialogs.AskToSaveDbcChanges([.. unsaved.Select(Path.GetFileName).OfType<string>()]);
+        if (save is null) return false;
+        return save == false || unsaved.All(DbcEditor.Save);
+    }
+
     /// <summary>Loads a DBC file, or loads it again when it is already in use (after editing it, say).</summary>
     public async Task LoadDbcAsync(string path, bool remember = true)
     {
+        if (!MayDropDbcEdits([path]))
+        {
+            StatusText = $"{Path.GetFileName(path)} was not loaded again: its changes are kept";
+            return;
+        }
+
         try
         {
             DbcDatabase db = await Task.Run(() => Path.GetExtension(path).Equals(".ldf", StringComparison.OrdinalIgnoreCase) ? LdfParser.Load(path) : DbcParser.Load(path));
@@ -582,6 +604,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     [RelayCommand(CanExecute = nameof(HasDbc))]
     private void UnloadDbc()
     {
+        if (!MayDropDbcEdits([.. _dbcByPath.Keys]))
+        {
+            StatusText = "DBC files not unloaded: their changes are kept";
+            return;
+        }
+
         _dbcByPath.Clear();
         _dbc.Clear();
         _settings.DbcFiles.Clear();
@@ -742,7 +770,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         var config = new BusConfig
         {
-            Channel = OpenChannel.FreeNumber(OpenChannels),
+            Channel = OpenChannel.FreeNumber(OpenChannels, _shownChannels),
             NominalBitrate = SelectedNominalBitrate,
             FdEnabled = FdEnabled && CanUseFd,
             DataBitrate = SelectedDataBitrate,
@@ -767,6 +795,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
             if (_traceFromFile) ClearAll(); // a loaded log has its own time base; live frames would not line up with it
             var open = new OpenChannel(channel, device, config);
+            _shownChannels.Add(config.Channel);
             if (!IsConnected)
             {
                 _timeBaseNs = HostClock.NowNs; // the first channel starts the clock; later ones share it
@@ -1198,6 +1227,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void ClearAll()
     {
+        _shownChannels.Clear(); // nothing of a closed channel is left, so its number is free again
         _trace.Clear();
         _stats.Clear();
         _bits.Clear();

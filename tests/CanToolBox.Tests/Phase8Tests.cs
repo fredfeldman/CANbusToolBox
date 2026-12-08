@@ -94,7 +94,8 @@ public class MultiChannelTests
 
         Assert.Equal(1, OpenChannel.FreeNumber([]));
         Assert.Equal(2, OpenChannel.FreeNumber([Open(1)]));
-        Assert.Equal(2, OpenChannel.FreeNumber([Open(1), Open(3)])); // channel 2 was closed: its number is used again
+        Assert.Equal(2, OpenChannel.FreeNumber([Open(1), Open(3)])); // channel 2 was closed and cleared: its number is used again
+        Assert.Equal(4, OpenChannel.FreeNumber([Open(1), Open(3)], [1, 2, 3])); // its frames are still shown: it keeps the number
         Assert.Equal("2: Device 2", Open(2).ToString());
         Assert.Equal("19,200 baud, listen-only", OpenChannel.Describe(new BusConfig { NominalBitrate = 19_200, ListenOnly = true }));
         Assert.Equal("500 kbit/s, FD data 2 Mbit/s", OpenChannel.Describe(new BusConfig { NominalBitrate = 500_000, FdEnabled = true, DataBitrate = 2_000_000 }));

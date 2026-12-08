@@ -33,10 +33,17 @@ public sealed class OpenChannel(IBusChannel channel, DeviceInfo device, BusConfi
     }
 
     /// <summary>The lowest channel number from 1 up that <paramref name="open"/> does not use.</summary>
-    public static int FreeNumber(IEnumerable<OpenChannel> open)
+    public static int FreeNumber(IEnumerable<OpenChannel> open) => FreeNumber(open, []);
+
+    /// <summary>
+    /// The lowest channel number from 1 up that neither <paramref name="open"/> nor <paramref name="taken"/> uses:
+    /// a closed channel whose frames are still shown keeps its number, so a new device's frames don't join them.
+    /// </summary>
+    public static int FreeNumber(IEnumerable<OpenChannel> open, IEnumerable<int> taken)
     {
         ArgumentNullException.ThrowIfNull(open);
-        var used = open.Select(o => o.Number).ToHashSet();
+        ArgumentNullException.ThrowIfNull(taken);
+        var used = open.Select(o => o.Number).Concat(taken).ToHashSet();
         int n = 1;
         while (used.Contains(n)) n++;
         return n;

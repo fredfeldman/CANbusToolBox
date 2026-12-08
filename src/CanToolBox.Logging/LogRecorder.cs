@@ -97,6 +97,8 @@ public sealed class LogRecorder : IFrameSink, IAsyncDisposable
     internal static LogRecorder Start(string path, RecordingOptions options, Func<string, LogWriterOptions, Part> open, Func<long> clock, bool autoTick)
     {
         ArgumentNullException.ThrowIfNull(options);
+        if (options.SplitBytes is <= 0) throw new ArgumentOutOfRangeException(nameof(options), options.SplitBytes, "The split size must be above 0 bytes.");
+        if (options.SplitAfter is { } after && after <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options), after, "The split time must be above 0.");
         LogFormats.ForPath(path); // a known format, or NotSupportedException
         string? dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
         if (dir is not null && !Directory.Exists(dir)) throw new DirectoryNotFoundException($"The folder {dir} does not exist.");

@@ -537,3 +537,58 @@ public class LogComparisonTests
         }
     }
 }
+
+/// <summary>The DBC tab picks the file a new signal goes into.</summary>
+public class DbcEditorFileChoiceTests
+{
+    private const string WithMessage = """
+        VERSION ""
+
+        BU_:
+
+        BO_ 291 Engine: 8 Vector__XXX
+         SG_ Speed : 0|8@1+ (1,0) [0|255] "" Vector__XXX
+        """;
+
+    [Fact]
+    public async Task DefineSignalUsesTheFileThatHasTheId()
+    {
+        var files = new List<KeyValuePair<string, DbcDatabase>>
+        {
+            new("a.dbc", DbcParser.Parse(WithMessage, "a.dbc")),
+            new("b.dbc", DbcEdit.Empty("b.dbc")),
+        };
+        int replaced = 0;
+        var vm = new DbcEditorViewModel(() => files, (_, _) => replaced++, _ => Task.CompletedTask, (_, _) => null, new NoDialogs(), _ => { });
+        vm.OnDbcChanged();
+        vm.SelectedFile = vm.Files.Single(f => f.Path == "b.dbc");
+
+        Assert.True(await vm.DefineSignalAsync(new FrameIdKey(1, 0x123, false, false), 8, 15, 8));
+
+        // a.dbc decodes 0x123, so the signal belongs there; a second Engine in b.dbc would never decode.
+        Assert.Equal("a.dbc", vm.SelectedFile!.Path);
+        Assert.Equal("Engine", vm.SelectedMessage!.Message.Name);
+        Assert.Equal(0, replaced);
+    }
+
+    private sealed class NoDialogs : CanToolBox.App.IFileDialogs
+    {
+        public string? PickLogToOpen(string title) => null;
+
+        public string? PickLogToSave(string title, string suggestedName) => null;
+
+        public string? PickDbcToOpen() => null;
+
+        public string? PickEdsToOpen() => null;
+
+        public string? PickFirmwareToOpen() => null;
+
+        public string? PickBinaryToSave(string suggestedName) => null;
+
+        public CanToolBox.App.SignalExportTarget? PickSignalExport(string suggestedName) => null;
+
+        public string? PickDbcToSave(string suggestedName) => null;
+
+        public bool? AskToSaveDbcChanges(IReadOnlyList<string> files) => null;
+    }
+}

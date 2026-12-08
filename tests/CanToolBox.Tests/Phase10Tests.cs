@@ -209,6 +209,14 @@ public class TriggeredRecordingTests : IDisposable
     }
 
     [Fact]
+    public void ZeroSplitIsRefused()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => Start(new RecordingOptions { SplitBytes = 0 }));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Start(new RecordingOptions { SplitAfter = TimeSpan.Zero }));
+        Assert.Empty(_opened);
+    }
+
+    [Fact]
     public async Task NumberedFilesSkipNamesAlreadyTaken()
     {
         File.WriteAllText(PathFor("trace_001.blf"), "older run");
@@ -365,6 +373,17 @@ public class TriggeredRecordingTests : IDisposable
         Assert.False(vm.TryBuild(out _, out _));
         vm.PreTriggerSeconds = "1.5";
         Assert.Equal(string.Empty, vm.ErrorText);
+
+        // A split that small would make a file every few frames (0.0000001 MB rounds to 0 bytes).
+        vm.SplitMegabytes = "0.0000001";
+        Assert.Contains("at least 0.1 MB", vm.ErrorText);
+        vm.SplitMegabytes = "0.1";
+        Assert.Equal(string.Empty, vm.ErrorText);
+        vm.SplitMinutes = "0.001";
+        Assert.Contains("at least 1 s", vm.ErrorText);
+        vm.SplitMinutes = "0.05";
+        Assert.Equal(string.Empty, vm.ErrorText);
+        vm.SplitMegabytes = vm.SplitMinutes = string.Empty;
 
         vm.Rearm = true;
         Assert.Contains("Re-arm", vm.ErrorText);

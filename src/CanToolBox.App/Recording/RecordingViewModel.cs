@@ -15,6 +15,12 @@ namespace CanToolBox.App.Recording;
 /// </summary>
 public sealed partial class RecordingViewModel : ObservableObject
 {
+    /// <summary>The smallest file size a recording is split at.</summary>
+    public const double MinSplitMegabytes = 0.1;
+
+    /// <summary>The shortest time a recording is split at.</summary>
+    public const int MinSplitSeconds = 1;
+
     private readonly RecordingSettings _settings;
     private readonly DbcSet _dbc;
 
@@ -109,6 +115,19 @@ public sealed partial class RecordingViewModel : ObservableObject
             || !TryNumber(SplitMegabytes, "New file every … MB", 1_000_000, out double mb, out error)
             || !TryNumber(SplitMinutes, "New file every … min", 7 * 24 * 60, out double minutes, out error))
         {
+            return false;
+        }
+
+        // Smaller splits would start a new file every few frames.
+        if (mb > 0 && mb < MinSplitMegabytes)
+        {
+            error = string.Create(CultureInfo.InvariantCulture, $"New file every … MB: use at least {MinSplitMegabytes} MB, or leave it empty.");
+            return false;
+        }
+
+        if (minutes > 0 && minutes * 60 < MinSplitSeconds)
+        {
+            error = string.Create(CultureInfo.InvariantCulture, $"New file every … min: use at least {MinSplitSeconds} s ({MinSplitSeconds / 60.0:0.###} min), or leave it empty.");
             return false;
         }
 

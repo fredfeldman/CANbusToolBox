@@ -324,7 +324,9 @@ public sealed partial class DbcEditorViewModel : ObservableObject
             if (SelectedFile is null) return false;
         }
 
-        EditableDbc file = SelectedFile ?? Files[0];
+        // A file that already has this ID takes the signal: a second message for it elsewhere would never decode,
+        // as a frame is decoded with the first file that knows it.
+        EditableDbc file = Files.FirstOrDefault(f => f.Database.Find(key.Id, key.Extended) is not null) ?? SelectedFile ?? Files[0];
         SelectedFile = file;
         DbcMessage? message = file.Database.Find(key.Id, key.Extended);
         if (message is null)
@@ -360,6 +362,13 @@ public sealed partial class DbcEditorViewModel : ObservableObject
         foreach (EditableDbc f in Files.Where(f => _unsaved.Contains(f.Path)).ToList()) ok &= Save(f);
         return ok;
     }
+
+    /// <summary>Whether <paramref name="path"/> has changes not saved yet.</summary>
+    public bool IsUnsaved(string path) => _unsaved.Contains(path);
+
+    /// <summary>Saves <paramref name="path"/> if it has changes; false when it could not be saved.</summary>
+    public bool Save(string path) =>
+        Files.FirstOrDefault(f => _unsaved.Contains(f.Path) && string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase)) is not { } file || Save(file);
 
     /// <summary>The names of files with changes not saved yet.</summary>
     public IReadOnlyList<string> UnsavedFiles => [.. _unsaved.Select(Path.GetFileName).OfType<string>()];
