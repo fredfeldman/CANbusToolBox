@@ -104,7 +104,12 @@ public sealed class LogRecorder : IFrameSink, IAsyncDisposable
         var recorder = new LogRecorder(path, options, open, clock, autoTick);
         try
         {
-            if (options.Start is null) recorder.OpenPart(clock(), LogWriterOptions.Now());
+            if (options.Start is null)
+            {
+                // The file's start and the split timer read the same clock.
+                long now = clock();
+                recorder.OpenPart(now, new LogWriterOptions(DateTimeOffset.Now, now));
+            }
         }
         catch
         {
