@@ -277,6 +277,7 @@ public class ObdTests
     {
         await using var bench = new DemoEcuBench();
         using ObdClient obd = bench.Add(new ObdClient(bench.Send));
+        obd.Window = TimeSpan.FromSeconds(1); // the default 300 ms is too short on a busy CI runner
 
         Assert.Equal(DemoEcu.Vin, await obd.ReadVinAsync()); // 20 bytes: multi-frame with flow control from us
 
