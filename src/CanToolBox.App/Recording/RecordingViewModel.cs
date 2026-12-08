@@ -15,11 +15,8 @@ namespace CanToolBox.App.Recording;
 /// </summary>
 public sealed partial class RecordingViewModel : ObservableObject
 {
-    /// <summary>The smallest file size a recording is split at.</summary>
-    public const double MinSplitMegabytes = 0.1;
-
-    /// <summary>The shortest time a recording is split at.</summary>
-    public const int MinSplitSeconds = 1;
+    private const double MinSplitMegabytes = RecordingOptions.MinSplitMegabytes;
+    private const int MinSplitSeconds = RecordingOptions.MinSplitSeconds;
 
     private readonly RecordingSettings _settings;
     private readonly DbcSet _dbc;

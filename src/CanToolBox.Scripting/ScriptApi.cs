@@ -182,6 +182,154 @@ public class ScriptApi
         return $"{request}   ← {response}  ({e.Duration.TotalMilliseconds:0} ms)";
     }
 
+    /// <summary>
+    /// Runs one test: <c>await Test("ECU answers", async () => { … });</c>. A failed <see cref="Check"/>, a
+    /// <c>WaitFor…</c> that times out, or any exception ends the test (not the script) and marks it failed.
+    /// Returns whether it passed. The command line writes the tests to JUnit and HTML reports.
+    /// </summary>
+    public async Task<bool> Test(string name, Func<Task> body)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(body);
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        TestOutcome outcome;
+        string? message = null;
+        try
+        {
+            await body();
+            outcome = TestOutcome.Passed;
+        }
+        catch (TestFailedException ex)
+        {
+            outcome = TestOutcome.Failed;
+            message = ex.Message;
+        }
+        catch (OperationCanceledException) when (Stopping.IsCancellationRequested)
+        {
+            throw; // the script is being stopped: not a result of the test
+        }
+        catch (Exception ex)
+        {
+            outcome = TestOutcome.Error;
+            message = $"{ex.GetType().Name}: {ex.Message}";
+        }
+
+        var result = new TestResult(name, outcome, clock.Elapsed, message);
+        _runner.AddTestResult(result);
+        _runner.Write(
+            result.Passed ? ScriptOutputKind.Info : ScriptOutputKind.Error,
+            result.Passed
+                ? string.Create(CultureInfo.InvariantCulture, $"PASS  {name} ({clock.Elapsed.TotalMilliseconds:0} ms)")
+                : $"{(outcome == TestOutcome.Failed ? "FAIL" : "ERROR")}  {name}: {message}");
+        return result.Passed;
+    }
+
+    /// <summary>A test without awaits.</summary>
+    public Task<bool> Test(string name, Action body)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return Test(name, () =>
+        {
+            body();
+            return Task.CompletedTask;
+        });
+    }
+
+    /// <summary>Fails the test when <paramref name="condition"/> is false: <c>Check(speed &gt; 0, "speed is reported")</c>.</summary>
+    public void Check(bool condition, string what)
+    {
+        if (!condition) throw new TestFailedException($"Check failed: {what}");
+    }
+
+    /// <summary>Fails the test unless <paramref name="value"/> is from <paramref name="min"/> to <paramref name="max"/>.</summary>
+    public void CheckRange(double? value, double min, double max, string what)
+    {
+        if (value is not double v) throw new TestFailedException($"{what}: no value");
+        if (double.IsNaN(v) || v < min || v > max)
+        {
+            throw new TestFailedException(string.Create(CultureInfo.InvariantCulture, $"{what} = {v:G6}, expected {min:G6} to {max:G6}"));
+        }
+    }
+
+    /// <summary>Fails the test unless the two are equal: <c>CheckEqual("62 F1 90", Hex(answer[..3]), "response")</c>.</summary>
+    public void CheckEqual<T>(T expected, T actual, string what)
+    {
+        if (!EqualityComparer<T>.Default.Equals(expected, actual))
+        {
+            throw new TestFailedException($"{what} = {Show(actual)}, expected {Show(expected)}");
+        }
+    }
+
+    /// <summary>
+    /// The next frame received with this ID; the test fails when none comes in time. Start waiting before
+    /// sending what it answers: <c>var answer = WaitForFrame(0x7E8); Send("7DF#02010D"); var f = await answer;</c>
+    /// </summary>
+    public Task<CanFrame> WaitForFrame(uint id, double timeoutMs = 1000) =>
+        WaitFor(id, _ => true, timeoutMs, string.Create(CultureInfo.InvariantCulture, $"frame {id:X3}"));
+
+    /// <summary>The next frame received that <paramref name="match"/> accepts; the test fails when none comes in time.</summary>
+    public Task<CanFrame> WaitForFrame(Func<CanFrame, bool> match, double timeoutMs = 1000, string what = "matching frame")
+    {
+        ArgumentNullException.ThrowIfNull(match);
+        return WaitFor(null, match, timeoutMs, what);
+    }
+
+    /// <summary>
+    /// Waits until a received signal (<c>"Message.Signal"</c> or <c>"Signal"</c>) meets <paramref name="condition"/>,
+    /// and returns its value: <c>await WaitForSignal("EngineSpeed", v =&gt; v &gt; 800, 2000)</c>. At once when it already does.
+    /// </summary>
+    public async Task<double> WaitForSignal(string name, Func<double, bool> condition, double timeoutMs = 1000)
+    {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(condition);
+        if (Signal(name) is double now && condition(now)) return now;
+        await WaitFor(null, _ => Signal(name) is double v && condition(v), timeoutMs, $"value of {name} that meets the condition");
+        return Signal(name) ?? double.NaN;
+    }
+
+    /// <summary>Waits until a signal is received at all, and returns its value.</summary>
+    public Task<double> WaitForSignal(string name, double timeoutMs = 1000) => WaitForSignal(name, _ => true, timeoutMs);
+
+    private Task<CanFrame> WaitFor(uint? id, Func<CanFrame, bool> match, double timeoutMs, string what)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(timeoutMs);
+        var done = new TaskCompletionSource<CanFrame>();
+        ScriptRunner.Handler? handler = null;
+        ScriptTimer? timer = null;
+        CancellationTokenRegistration registration = default;
+
+        // Handlers and timers run on the script's thread, so only one of them gets here first.
+        void Finish()
+        {
+            if (handler is not null) _runner.RemoveHandler(handler);
+            timer?.Cancel();
+            registration.Dispose();
+        }
+
+        handler = _runner.AddHandler(id, null, frame =>
+        {
+            if (done.Task.IsCompleted || !match(frame)) return;
+            Finish();
+            done.TrySetResult(frame);
+        });
+        timer = After(timeoutMs, () =>
+        {
+            if (done.Task.IsCompleted) return;
+            Finish();
+            done.TrySetException(new TestFailedException(string.Create(CultureInfo.InvariantCulture, $"No {what} within {timeoutMs:0.###} ms.")));
+        });
+        registration = Stopping.Register(() => done.TrySetCanceled(Stopping));
+        return done.Task;
+    }
+
+    private static string Show<T>(T value) => value switch
+    {
+        null => "null",
+        string s => $"\"{s}\"",
+        byte[] b => UdsClient.Hex(b),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty,
+    };
+
     /// <summary>Ends the script after the current handler.</summary>
     public void Stop() => _runner.StopFromScript();
 

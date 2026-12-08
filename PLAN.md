@@ -197,6 +197,13 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Limits: triggers fire on a level, not an edge; no trigger combinations (AND/OR of triggers, counts, "N times within"); no ring-buffer-only mode that keeps the last N minutes without a trigger; time splits follow frame times.
 - 462 tests (20 new in `Phase10Tests.cs`). Checked in the app with the demo device: start 7AB with 1 s before, stop 7AC with 0.5 s after, re-arm: two files, each starting 1 s before 7AB and ending 0.5 s after 7AC; a 3 s split with Record only 0C0: three files of 3 s, 0C0 only; a signal trigger (`Speed > 3`) accepted with demo.dbc; settings files restored.
 
+## Phase 11 — command line and test sequences (2026-12-08)
+
+- **F7, `cantoolbox`** (new project `CanToolBox.Cli`, a console app on the same libraries): `devices`, `record`, `convert`, `export`, `replay`, `run` and `test`. `--device` takes `adapter:id` as `devices` lists it, part of a device name, a socketcand/cannelloni URL, or a log file played as the bus. `record` takes the Recording tab's options (filter, start/stop trigger, pre/post time, re-arm, splits, with the same minimum split sizes, now in `RecordingOptions`) and stops at Ctrl+C, `--duration` or the stop trigger. `convert` keeps frame times and the log's start time. `export` uses `SignalExporter`. `replay` uses `FrameReplayer` and `FrameReplayer.CanSendOn` (moved from the app). Options are checked strictly (unknown or repeated options are refused). Exit codes: 0 done, 1 a test or script failed, 2 usage, 3 could not be done.
+- **F8, test sequences.** Scripts get `Test("name", body)`, `Check`, `CheckRange`, `CheckEqual`, `WaitForFrame` and `WaitForSignal`. A failed check or a wait that times out throws `TestFailedException`, which fails that test only; other exceptions count as errors. `ScriptRunner.TestResults` collects them; `TestReport` writes JUnit XML (failures and errors apart, a "(script)" case when the script itself broke off) and a stand-alone HTML page. `cantoolbox test` runs a sequence with a time limit (10 min by default) and can record the bus with `--log`. Waits use handlers that remove themselves, so a script still ends on its own when its tests are done. `samples/demo-tests.csx` tests the demo bus; CI runs it.
+- Limits: no test sequences in a declarative (non-C#) format, and no test runner tab in the app (tests run in the Scripts tab and print PASS/FAIL); no test setup/teardown or retries; the CLI opens one bus; a frame that arrives before `WaitForFrame` is called is not seen, so start waiting before sending.
+- 495 tests (31 new in `Phase11Tests.cs`). Checked from the command line with the demo device: `devices` (lists without opening any port), a 3 s recording, `convert` BLF → ASC with a filter, `export` to CSV, `replay` onto Virtual 1, the sample sequence (5 passed, reports written), a sequence with a failed range check, a timed-out wait and an exception (exit code 1, JUnit counts right), a script that does not compile, and usage mistakes (exit code 2). Not checked: test blocks in the app's Scripts tab.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -211,8 +218,8 @@ High value, moderate effort:
 | F4 | Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
 | F5 | ✓ (Phase 9) Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
 | F6 | ✓ (Phase 9) Save and edit DBC files; define a signal from the Per ID view | Reverse engineering, fixing vendor DBCs | M |
-| F7 | Headless command line: record, convert (asc→blf, mf4→csv), replay, run script | Bench PCs and CI; core, logging and scripting are already UI-free | M |
-| F8 | Test sequences with pass/fail and JUnit/HTML reports | Turns the tool into a test bench | M |
+| F7 | ✓ (Phase 11) Headless command line: record, convert (asc→blf, mf4→csv), replay, run script | Bench PCs and CI; core, logging and scripting are already UI-free | M |
+| F8 | ✓ (Phase 11) Test sequences with pass/fail and JUnit/HTML reports | Turns the tool into a test bench | M |
 | F9 | Bitrate auto-detect (listen-only at each standard rate) | Plugging into an unknown bus | S–M |
 | F10 | J1939 PGN/SPN names and FMI text without a DBC | DM1 rows today show bare numbers | M |
 | F11 | Graphics panels: gauges, numeric displays, XY plot | Live demos, vehicle tests | M |
@@ -230,7 +237,7 @@ High value, large effort:
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 10: F7 and F8 for automation (F7's headless recorder can reuse the Phase 10 options); F12 and F14 are the biggest professional gaps and F13 the biggest single item.
+Suggested order after Phase 11: F12 and F14 are the biggest professional gaps and F13 the biggest single item; F4 and F9 are smaller wins for bench work.
 
 ## Notes on adapters
 

@@ -1103,7 +1103,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 () => LogFormats.ReadFrames(path),
                 async (frame, ct) =>
                 {
-                    if (!CanSendOn(config, channel.Device.Capabilities.IsLin, frame))
+                    if (!FrameReplayer.CanSendOn(config, channel.Device.Capabilities.IsLin, frame))
                     {
                         Interlocked.Increment(ref skipped);
                         return;
@@ -1482,12 +1482,6 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (shown.Count == 1 && OpenChannels.Count == 1) return string.Create(CultureInfo.InvariantCulture, $"   Load {loads[shown[0].Number] * 100:0.0}%");
         return "   Load " + string.Join(" · ", shown.Select(o => string.Create(CultureInfo.InvariantCulture, $"{o.Number}: {loads[o.Number] * 100:0.0}%")));
     }
-
-    private static bool CanSendOn(BusConfig config, bool lin, CanFrame frame) =>
-        !frame.IsError
-        && frame.IsLin == lin
-        && (frame.Format != FrameFormat.Fd || config.FdEnabled)
-        && (frame.Format != FrameFormat.Xl || config.XlEnabled);
 
     private static string SkippedNote(long skipped) =>
         skipped > 0 ? $" ({skipped:N0} frames this format cannot hold were left out)" : string.Empty;

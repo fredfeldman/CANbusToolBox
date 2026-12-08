@@ -71,6 +71,8 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         Channel.CreateUnbounded<(CanFrame, TaskCompletionSource?)>();
     private readonly bool _interactive;
     private volatile Handler[] _handlers = [];
+    private readonly object _handlerLock = new();
+    private readonly List<TestResult> _tests = [];
     private volatile IFrameSink[] _sinks = [];
     private readonly List<IDisposable> _owned = [];
     private readonly HashSet<TaskCompletionSource> _waiting = [];
@@ -313,8 +315,32 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
 
     internal void Write(ScriptOutputKind kind, string text) => Host.Write(new ScriptOutput(Name, kind, text, DateTime.Now));
 
-    internal void AddHandler(uint? id, DbcMessage? message, Action<CanFrame> action) =>
-        _handlers = [.. _handlers, new Handler(id, message, action)];
+    internal Handler AddHandler(uint? id, DbcMessage? message, Action<CanFrame> action)
+    {
+        var handler = new Handler(id, message, action);
+        lock (_handlerLock) _handlers = [.. _handlers, handler];
+        return handler;
+    }
+
+    /// <summary>Takes back a handler, such as the one a WaitForFrame set up once its frame came.</summary>
+    internal void RemoveHandler(Handler handler)
+    {
+        lock (_handlerLock) _handlers = [.. _handlers.Where(h => !ReferenceEquals(h, handler))];
+    }
+
+    /// <summary>The tests the script ran so far, in order.</summary>
+    public IReadOnlyList<TestResult> TestResults
+    {
+        get
+        {
+            lock (_tests) return [.. _tests];
+        }
+    }
+
+    internal void AddTestResult(TestResult result)
+    {
+        lock (_tests) _tests.Add(result);
+    }
 
     internal void Enqueue(CanFrame frame)
     {
@@ -597,5 +623,5 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         return $"{e.GetType().Name}: {e.Message}" + (where.Success ? $" (line {where.Groups[1].Value})" : string.Empty);
     }
 
-    private sealed record Handler(uint? Id, DbcMessage? Message, Action<CanFrame> Action);
+    internal sealed record Handler(uint? Id, DbcMessage? Message, Action<CanFrame> Action);
 }

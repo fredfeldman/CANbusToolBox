@@ -64,6 +64,20 @@ public static class FrameReplayer
         return tcs.Task;
     }
 
+    /// <summary>
+    /// Whether a frame from a log can go out on a bus set up as <paramref name="config"/>: not an error frame, LIN
+    /// only on a LIN bus, FD and XL only when the bus has them on.
+    /// </summary>
+    public static bool CanSendOn(BusConfig config, bool lin, CanFrame frame)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(frame);
+        return !frame.IsError
+            && frame.IsLin == lin
+            && (frame.Format != FrameFormat.Fd || config.FdEnabled)
+            && (frame.Format != FrameFormat.Xl || config.XlEnabled);
+    }
+
     private static long Run(Func<IEnumerable<CanFrame>> frames, Func<CanFrame, CancellationToken, ValueTask> emit, ReplayOptions options, CancellationToken ct)
     {
         using var timerResolution = TimerResolution.Raise();

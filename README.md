@@ -146,6 +146,62 @@ Connections opened with `OpenUds`, `OpenIsoTp` and `OpenObd` last until the scri
 
 A script ends when its code has run and it has no handlers or timers left, when it calls `Stop()`, when you stop it, or when it throws. A loop with no `await` in it cannot be stopped until the app closes.
 
+### Test sequences
+
+A script becomes a test sequence with `Test` blocks. Each test passes or fails on its own: a failed check, a wait that times out or an exception fails that test, and the script goes on with the next. In the app the console shows `PASS` and `FAIL` lines; on the command line, `cantoolbox test` writes JUnit and HTML reports and sets the exit code. [samples/demo-tests.csx](samples/demo-tests.csx) tests the demo bus.
+
+```csharp
+await Test("ECU reports its VIN", async () =>
+{
+    byte[] vin = await OpenUds().ReadDataAsync(0xF190);
+    CheckEqual("CTBDEMO0123456789", Encoding.ASCII.GetString(vin), "VIN");
+});
+
+await Test("OBD speed answers", async () =>
+{
+    var answer = WaitForFrame(0x7E8, 500); // start waiting before sending what it answers
+    Send("7DF#02010D5555555555");
+    CheckEqual((byte)0x41, (await answer).Data.Span[1], "service");
+});
+```
+
+| Member | What it does |
+|---|---|
+| `await Test("name", async () => …)` | Runs one test and records whether it passed; returns true when it did |
+| `Check(condition, "what")` | Fails the test when the condition is false |
+| `CheckRange(value, min, max, "what")`, `CheckEqual(expected, actual, "what")` | Fails the test with both values in the message |
+| `await WaitForFrame(0x7E8, ms)`, `WaitForFrame(f => …, ms)` | The next received frame with that ID (or that matches); fails the test when none comes in time |
+| `await WaitForSignal("Speed", v => v > 50, ms)` | Waits until a received signal meets the condition, and returns its value |
+
+## Command line
+
+`cantoolbox` does the main jobs without the window, for bench PCs and CI. It uses the same adapters, log formats, triggers and scripts as the app. Build it with the solution; it is in `src/CanToolBox.Cli/bin/<configuration>/net10.0/`.
+
+```powershell
+cantoolbox devices
+cantoolbox record --device virtual:demo -o trace.blf --duration 10m --split-min 1
+cantoolbox record --device pcan:usb1 --bitrate 250k -o fault.mf4 --start err --pre 5 --stop err --post 2 --rearm
+cantoolbox convert trace.asc trace.blf
+cantoolbox export trace.mf4 signals.csv --dbc powertrain.dbc
+cantoolbox replay trace.blf --device slcan:COM5 --bitrate 500k --speed 2
+cantoolbox run blink.csx --device virtual:demo --dbc samples\demo.dbc
+cantoolbox test samples\demo-tests.csx --device virtual:demo --dbc samples\demo.dbc --junit results.xml --html results.html
+```
+
+| Command | What it does |
+|---|---|
+| `devices` | Lists each adapter's devices as `adapter:id`, the text `--device` takes |
+| `record` | Records until Ctrl+C, `--duration` or the stop trigger. Takes the Recording tab's settings: `--filter`, `--start`, `--stop`, `--pre`, `--post`, `--rearm`, `--split-mb`, `--split-min` |
+| `convert IN OUT` | Converts between BLF, MF4, ASC, TRC, CSV and candump, keeping times and the start time; `--filter` keeps some frames only |
+| `export IN OUT` | Decodes a log's signals with `--dbc` files to CSV (a column per signal, or `--long` for a row per value) or MF4 |
+| `replay LOG` | Sends a log onto a bus with its timing; `--speed`, `--loop`, `--filter`, `--duration` |
+| `run SCRIPT` | Runs a script as the Scripts tab does, until it ends, Ctrl+C or `--timeout` |
+| `test SCRIPT` | Runs a test sequence; `--junit` and `--html` write reports, `--timeout` (default 10 min) limits the run |
+
+`--device` takes `adapter:id` from `devices` (`virtual:demo`, `slcan:COM5`, `pcan:…`), part of a device's name, a `socketcand://host/can0` or `cannelloni://host` URL, or a log file, which then plays as the bus (`--playback-speed 0` for as fast as possible). The bus options are `--bitrate` (500k by default, 19.2k on LIN), `--fd`, `--data-bitrate` and `--listen-only`. `run`, `test` and `record` load DBC and LDF files with `--dbc`, given once per file; `run` and `test` record the bus with `--log FILE`. `cantoolbox COMMAND --help` lists every option.
+
+Exit codes: 0 done (and every test passed), 1 a test or the script failed, 2 a mistake on the command line, 3 something could not be done (no such device, a file that cannot be read).
+
 ## Diagnostics
 
 The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to try it without a car: that device has a demo ECU that answers everything below.
@@ -231,9 +287,10 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
 | `src/CanToolBox.Dbc` | DBC and LDF parsers, DBC writer and edits, signal decoding and encoding, signal history for plots |
 | `src/CanToolBox.Diagnostics` | ISO-TP, UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
-| `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API, script library and examples |
+| `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API with test blocks and checks, JUnit and HTML test reports, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
+| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run and test |
 | `tests/CanToolBox.Tests` | xUnit tests |
 | `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
 

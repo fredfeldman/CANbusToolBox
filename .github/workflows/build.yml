@@ -15,3 +15,10 @@ jobs:
       - run: dotnet restore CanToolBox.slnx
       - run: dotnet build CanToolBox.slnx --configuration Release --no-restore
       - run: dotnet test CanToolBox.slnx --configuration Release --no-build
+      - name: Demo test sequence (command line)
+        run: dotnet src/CanToolBox.Cli/bin/Release/net10.0/cantoolbox.dll test samples/demo-tests.csx --device virtual:demo --dbc samples/demo.dbc --junit test-results.xml --html test-results.html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: demo-test-reports
+          path: test-results.*

@@ -1,0 +1,230 @@
+using System.Globalization;
+using System.Reflection;
+using CanToolBox.Adapters.Virtual;
+using CanToolBox.Core;
+using CanToolBox.Dbc;
+
+namespace CanToolBox.Cli;
+
+/// <summary>What a command gets: its arguments, where to write, and the adapters (made on first use).</summary>
+internal sealed class CliContext(CliArgs args, TextWriter output, TextWriter error, CancellationToken token, Func<IReadOnlyList<IBusAdapter>> adapters)
+{
+    private IReadOnlyList<IBusAdapter>? _adapters;
+
+    public CliArgs Args { get; } = args;
+
+    public TextWriter Out { get; } = output;
+
+    public TextWriter Error { get; } = error;
+
+    /// <summary>Cancelled by Ctrl+C.</summary>
+    public CancellationToken Token { get; } = token;
+
+    public IReadOnlyList<IBusAdapter> Adapters => _adapters ??= adapters();
+
+    public bool AdaptersMade => _adapters is not null;
+
+    /// <summary>The DBC and LDF files given with --dbc.</summary>
+    public DbcSet LoadDbc()
+    {
+        var set = new DbcSet();
+        foreach (string path in Args.All("dbc"))
+        {
+            try
+            {
+                set.Add(Path.GetExtension(path).Equals(".ldf", StringComparison.OrdinalIgnoreCase) ? LdfParser.Load(path) : DbcParser.Load(path));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or InvalidDataException or OverflowException)
+            {
+                throw new CliException($"Cannot load {path}: {ex.Message}");
+            }
+        }
+
+        return set;
+    }
+}
+
+/// <summary>One command: <c>cantoolbox record …</c>.</summary>
+internal sealed record CliCommand(string Name, string Arguments, string Summary, IReadOnlyList<CliOption> Options, Func<CliContext, Task<int>> Run, string? Example = null);
+
+/// <summary>
+/// The headless command line: record, convert, export, replay, and run scripts and test sequences, on the same
+/// core as the app. Exit codes: 0 done (every test passed), 1 a test or script failed, 2 a mistake on the command
+/// line, 3 something could not be done (no such device, a file that cannot be read).
+/// </summary>
+internal static class Cli
+{
+    public const int Ok = 0;
+    public const int Failed = 1;
+    public const int BadUsage = 2;
+    public const int Error = 3;
+
+    private static readonly CliOption Help = new("help", null, "Show this help");
+    private static readonly CliOption Dbc = new("dbc", "FILE", "A DBC or LDF file to decode with; give it again for more", Repeatable: true);
+
+    internal static IReadOnlyList<CliCommand> Commands { get; } =
+    [
+        new("devices", string.Empty, "List the adapters and the devices they find", [], BusCommands.DevicesAsync),
+        new("record", string.Empty, "Record a bus to a log file (BLF, MF4, ASC, TRC, CSV, candump) until Ctrl+C, a time limit or a stop trigger",
+            [
+                .. Devices.BusOptions,
+                new("output", "FILE", "The log to write; the extension picks the format (-o)"),
+                new("duration", "TIME", "Stop after this long: 30s, 10m, 2h"),
+                new("filter", "FILTER", "Only frames that pass, as in the app: 7DF, 100-1FF, !123, fd, err, ch1, data=11..33"),
+                new("start", "TRIGGER", "Wait for this frame or signal condition before recording: 7DF, err, EngineSpeed > 3000"),
+                new("stop", "TRIGGER", "Stop at this frame or signal condition"),
+                new("pre", "SECONDS", "Keep this much from before the start trigger"),
+                new("post", "SECONDS", "Go on this long after the stop trigger"),
+                new("rearm", null, "After the stop trigger, wait for the start trigger again (numbered files)"),
+                new("split-mb", "MB", "Start a new numbered file at about this size"),
+                new("split-min", "MINUTES", "Start a new numbered file after this many minutes"),
+                Dbc,
+            ],
+            BusCommands.RecordAsync,
+            "cantoolbox record --device virtual:demo -o trace.blf --duration 10s"),
+        new("convert", "INPUT OUTPUT", "Convert a log to another format: asc → blf, mf4 → trc …",
+            [new("filter", "FILTER", "Only frames that pass")],
+            FileCommands.ConvertAsync,
+            "cantoolbox convert trace.asc trace.blf"),
+        new("export", "INPUT OUTPUT", "Decode a log's signals with DBC files to CSV (a column per signal) or MF4",
+            [
+                Dbc,
+                new("long", null, "CSV with a row per value (time, channel, message, signal, value, unit) instead of a column per signal"),
+                new("fill-gaps", null, "CSV with a column per signal: repeat the last value so every row is complete"),
+            ],
+            FileCommands.ExportAsync,
+            "cantoolbox export trace.mf4 signals.csv --dbc powertrain.dbc"),
+        new("replay", "LOG", "Send a log onto a bus with its original timing",
+            [
+                .. Devices.BusOptions,
+                new("speed", "X", "1 = real time (default), 2 = twice as fast, 0 = as fast as possible"),
+                new("loop", null, "Start again at the end until Ctrl+C or --duration"),
+                new("filter", "FILTER", "Only send frames that pass"),
+                new("duration", "TIME", "Stop after this long"),
+            ],
+            BusCommands.ReplayAsync,
+            "cantoolbox replay trace.blf --device pcan:usb1 --bitrate 250k"),
+        new("run", "SCRIPT", "Run a C# script, as in the app's Scripts tab, until it ends, Ctrl+C or --timeout",
+            [
+                .. Devices.BusOptions,
+                Dbc,
+                new("timeout", "TIME", "Stop the script after this long (it then fails)"),
+                new("log", "FILE", "Also record the bus to this log"),
+            ],
+            ScriptCommands.RunAsync,
+            "cantoolbox run blink.csx --device virtual:demo --dbc demo.dbc"),
+        new("test", "SCRIPT", "Run a test sequence (a script with Test(…) blocks) and report pass/fail",
+            [
+                .. Devices.BusOptions,
+                Dbc,
+                new("junit", "FILE", "Write a JUnit XML report, for CI servers"),
+                new("html", "FILE", "Write an HTML report"),
+                new("timeout", "TIME", "Stop after this long, failing what is left (default 10m)"),
+                new("log", "FILE", "Also record the bus to this log"),
+            ],
+            ScriptCommands.TestAsync,
+            "cantoolbox test samples\\demo-tests.csx --device virtual:demo --dbc samples\\demo.dbc --junit results.xml"),
+    ];
+
+    /// <param name="network">The virtual buses to use (tests give their own).</param>
+    public static async Task<int> RunAsync(IReadOnlyList<string> args, TextWriter output, TextWriter error, CancellationToken cancellationToken, VirtualBusNetwork? network = null)
+    {
+        ArgumentNullException.ThrowIfNull(args);
+        output = TextWriter.Synchronized(output);
+        error = TextWriter.Synchronized(error);
+        if (args.Count == 0 || args[0] is "help" or "--help" or "-h" or "/?")
+        {
+            if (args.Count > 1 && Find(args[1]) is { } about) WriteHelp(about, output);
+            else WriteHelp(output);
+            return Ok;
+        }
+
+        if (args[0] is "--version")
+        {
+            output.WriteLine(Version);
+            return Ok;
+        }
+
+        if (Find(args[0]) is not { } command)
+        {
+            error.WriteLine($"'{args[0]}' is not a command.");
+            WriteHelp(error);
+            return BadUsage;
+        }
+
+        CliContext? context = null;
+        try
+        {
+            CliArgs parsed = CliArgs.Parse(args.Skip(1).ToList(), [.. command.Options, Help]);
+            if (parsed.Has("help"))
+            {
+                WriteHelp(command, output);
+                return Ok;
+            }
+
+            context = new CliContext(parsed, output, error, cancellationToken, () => Devices.CreateAll(network));
+            return await command.Run(context);
+        }
+        catch (UsageException ex)
+        {
+            error.WriteLine(ex.Message);
+            error.WriteLine($"Usage: {Usage(command)}   (cantoolbox {command.Name} --help for more)");
+            return BadUsage;
+        }
+        catch (CliException ex)
+        {
+            error.WriteLine(ex.Message);
+            return Error;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            error.WriteLine("Stopped.");
+            return Failed;
+        }
+        finally
+        {
+            if (context is { AdaptersMade: true }) await Devices.DisposeAllAsync(context.Adapters);
+        }
+    }
+
+    private static CliCommand? Find(string name) => Commands.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private static string Version =>
+        "cantoolbox " + (typeof(Cli).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "?");
+
+    private static string Usage(CliCommand c) => $"cantoolbox {c.Name}{(c.Arguments.Length > 0 ? " " + c.Arguments : string.Empty)}{(c.Options.Count > 0 ? " [options]" : string.Empty)}";
+
+    private static void WriteHelp(TextWriter w)
+    {
+        w.WriteLine($"{Version}: CAN, CAN FD and LIN from the command line.");
+        w.WriteLine();
+        w.WriteLine("Commands:");
+        foreach (CliCommand c in Commands) w.WriteLine($"  {c.Name,-9} {c.Summary}");
+        w.WriteLine();
+        w.WriteLine("cantoolbox COMMAND --help shows a command's options.");
+        w.WriteLine("Exit codes: 0 done, 1 a test or the script failed, 2 a mistake on the command line, 3 could not be done.");
+    }
+
+    private static void WriteHelp(CliCommand c, TextWriter w)
+    {
+        w.WriteLine(c.Summary + ".");
+        w.WriteLine();
+        w.WriteLine($"Usage: {Usage(c)}");
+        if (c.Options.Count > 0)
+        {
+            w.WriteLine();
+            w.WriteLine("Options:");
+            int width = c.Options.Max(o => Left(o).Length);
+            foreach (CliOption o in c.Options) w.WriteLine(string.Create(CultureInfo.InvariantCulture, $"  {Left(o).PadRight(width)}  {o.Description}"));
+        }
+
+        if (c.Example is not null)
+        {
+            w.WriteLine();
+            w.WriteLine("Example:");
+            w.WriteLine("  " + c.Example);
+        }
+    }
+
+    private static string Left(CliOption o) => o.Value is null ? $"--{o.Name}" : $"--{o.Name} {o.Value}";
+}

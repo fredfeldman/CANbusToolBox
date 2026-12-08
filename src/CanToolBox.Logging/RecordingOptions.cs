@@ -8,6 +8,12 @@ namespace CanToolBox.Logging;
 /// <summary>How a recording starts, stops and is split into files.</summary>
 public sealed record RecordingOptions
 {
+    /// <summary>The smallest file size worth splitting at, in MB: a smaller one starts a new file every few frames.</summary>
+    public const double MinSplitMegabytes = 0.1;
+
+    /// <summary>The shortest time worth splitting at, in seconds.</summary>
+    public const int MinSplitSeconds = 1;
+
     /// <summary>The frames that go into the file. Triggers still see every frame.</summary>
     public FrameFilter Filter { get; init; } = FrameFilter.All;
 
