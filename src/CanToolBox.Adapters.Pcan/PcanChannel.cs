@@ -219,8 +219,8 @@ public sealed class PcanChannel : BusChannelBase
     {
         if ((type & PcanNative.MsgErrFrame) != 0)
         {
-            // PCAN error frames carry the error type and counters in the payload; keep it for the user.
-            return CanFrame.ErrorFrame(data[..Math.Min(8, Math.Max(0, fdChannel ? Dlc.ToLength(dlc, FrameFormat.Fd) : dlc))].ToArray());
+            // PCAN error frames carry the error type in the ID, and direction, position and counters in the payload.
+            return CanErrorInfo.FromPcan(id, data[..Math.Min(Math.Min(8, data.Length), Math.Max(0, fdChannel ? Dlc.ToLength(dlc, FrameFormat.Fd) : dlc))]).ToFrame();
         }
 
         bool extended = (type & PcanNative.MsgExtended) != 0;

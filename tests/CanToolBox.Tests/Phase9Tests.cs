@@ -571,7 +571,7 @@ public class DbcEditorFileChoiceTests
         Assert.Equal(0, replaced);
     }
 
-    private sealed class NoDialogs : CanToolBox.App.IFileDialogs
+    internal sealed class NoDialogs : CanToolBox.App.IFileDialogs
     {
         public string? PickLogToOpen(string title) => null;
 
@@ -584,6 +584,8 @@ public class DbcEditorFileChoiceTests
         public string? PickFirmwareToOpen() => null;
 
         public string? PickBinaryToSave(string suggestedName) => null;
+
+        public string? PickCsvToSave(string title, string suggestedName) => null;
 
         public CanToolBox.App.SignalExportTarget? PickSignalExport(string suggestedName) => null;
 

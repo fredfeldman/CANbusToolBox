@@ -320,7 +320,7 @@ public sealed class VectorChannel : BusChannelBase
         switch (ev.Tag)
         {
             case VectorNative.TagRxError:
-                return CanFrame.ErrorFrame(new[] { ev.ErrorCode });
+                return CanErrorInfo.FromVector(ev.ErrorCode).ToFrame();
             case VectorNative.TagRxOk or VectorNative.TagTxOk:
                 uint flags = ev.MsgFlags;
                 if ((flags & VectorNative.RxFlagEf) != 0) return CanFrame.ErrorFrame();

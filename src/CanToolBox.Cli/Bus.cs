@@ -68,7 +68,8 @@ internal static class Devices
         }
     }
 
-    private static async Task<(IBusAdapter, DeviceInfo, Dictionary<string, string>)> FindAsync(string spec, CliArgs args, IReadOnlyList<IBusAdapter> adapters, CancellationToken ct)
+    /// <summary>Finds the device a --device text names, without opening it.</summary>
+    public static async Task<(IBusAdapter Adapter, DeviceInfo Device, Dictionary<string, string> Options)> FindAsync(string spec, CliArgs args, IReadOnlyList<IBusAdapter> adapters, CancellationToken ct)
     {
         var options = new Dictionary<string, string>();
 

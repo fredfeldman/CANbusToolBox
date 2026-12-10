@@ -204,6 +204,15 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Limits: no test sequences in a declarative (non-C#) format, and no test runner tab in the app (tests run in the Scripts tab and print PASS/FAIL); no test setup/teardown or retries; the CLI opens one bus; a frame that arrives before `WaitForFrame` is called is not seen, so start waiting before sending.
 - 495 tests (31 new in `Phase11Tests.cs`). Checked from the command line with the demo device: `devices` (lists without opening any port), a 3 s recording, `convert` BLF → ASC with a filter, `export` to CSV, `replay` onto Virtual 1, the sample sequence (5 passed, reports written), a sequence with a failed range check, a timed-out wait and an exception (exit code 1, JUnit counts right), a script that does not compile, and usage mistakes (exit code 2). Not checked: test blocks in the app's Scripts tab.
 
+## Phase 12 — bus diagnostics (2026-12-10)
+
+- **F4, error analysis and bus statistics.** `CanErrorInfo` is one form for an error frame: type (bit, bit 0/1, stuff, form, CRC, ACK, overload, other), position (the SJA1000 capture codes that SocketCAN and PCAN also use, grouped into frame fields), direction and TEC/REC. It travels as an 8-byte payload with a marker byte (0xEC), so it survives every log format; payloads without the marker decode as "unknown". gs_usb and cannelloni (SocketCAN class bits and data), PCAN (type in the ID, direction, position and counters in the data) and Vector (`XL_CAN_ERRC_*`) now send it; Kvaser and the vendor "error frame" flags have no details. `BusHealthMonitor` (an `IFrameSink`) counts error frames by type, field and direction, follows the status (state changes, bus-off and error-passive counts, highest TEC/REC) and keeps a one-second history (load, frames, errors, TEC, REC, worst state) placed by the frames' own timestamps, so it works live (with `Tick`) and on files (with `Finish`). `HealthReport` writes a text summary and the history as CSV. The app's new **Bus health** tab shows the figures, breakdown tables, three charts (`HealthChart`: load, errors/s, TEC/REC with the 96 and 128 lines) and the last 200 errors; the trace shows decoded errors.
+- **F9, bitrate auto-detect.** `BitrateDetector` opens the device listen-only at each rate (standard list, or the device's fixed rates), counts clean frames and errors (error frames, or a rising REC when the adapter reports no error frames), stops at the first rate with 20 clean frames or tries them all, and picks the rate with the most frames, errors counting ten times. Devices without listen-only, LIN devices, log playback and network bridges are refused. In the Bus health tab, and as `cantoolbox detect-bitrate`.
+- **Virtual bus.** A CAN member opened at another nominal bitrate than the sender gets a stuff or form error frame instead of the frame, and virtual channels keep a receive error counter by ISO 11898-1 (+1 per error, −1 per good frame, back to 120 from passive; warning at 96, passive at 128; still when listen-only). The demo bus runs at 500 kbit/s, so detection can be tested on it.
+- **CLI.** `detect-bitrate` and `health` (a log, or `--device` live; `--errors`, `--csv`, `--fail-on-errors`).
+- Limits: the data-phase bitrate of CAN FD is not detected, nor are unusual sample points; the virtual bus does not model TEC or bus-off; error positions come only from adapters that report them (gs_usb, cannelloni, PCAN); BLF error objects are written with the payload only (no ECC fields for Vector tools); health load for a log assumes the bitrate given.
+- 524 tests (29 new in `Phase12Tests.cs`). Checked from the command line on the demo bus (detect finds 500k; at 250k and 125k only errors; health live at 250k shows stuff/form errors and REC to 255) and in the app: Detect on the demo device found 500 kbit/s, and connecting at 250k filled the tab (1,893 error frames, 99.4 % stuff errors in the arbitration field, REC chart past the passive line, error-passive 1×). Settings files untouched. Not checked: real adapters' error reports.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -215,12 +224,12 @@ High value, moderate effort:
 | F1 | ✓ Several channels open at once (Phase 8) | Log powertrain and body together, gateways; the core already routes by channel | S–M |
 | F2 | ✓ Export decoded signals to CSV/MF4 (Phase 8) | The usual hand-off to Excel, MATLAB, asammdf | S |
 | F3 | ✓ (Phase 10) Logging triggers, pre-trigger ring buffer, file splitting by size/time | Long unattended runs, catching rare faults | M |
-| F4 | Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
+| F4 | ✓ (Phase 12) Error frame analysis and bus statistics: error type and position, TEC/REC chart, peak/average load history | Wiring and termination debugging | M |
 | F5 | ✓ (Phase 9) Reverse-engineering views: changed-bit highlighting, sniffer, per-ID bit heat-map | The main reason hobbyists with CANable/RH-02 use SavvyCAN | M |
 | F6 | ✓ (Phase 9) Save and edit DBC files; define a signal from the Per ID view | Reverse engineering, fixing vendor DBCs | M |
 | F7 | ✓ (Phase 11) Headless command line: record, convert (asc→blf, mf4→csv), replay, run script | Bench PCs and CI; core, logging and scripting are already UI-free | M |
 | F8 | ✓ (Phase 11) Test sequences with pass/fail and JUnit/HTML reports | Turns the tool into a test bench | M |
-| F9 | Bitrate auto-detect (listen-only at each standard rate) | Plugging into an unknown bus | S–M |
+| F9 | ✓ (Phase 12) Bitrate auto-detect (listen-only at each standard rate) | Plugging into an unknown bus | S–M |
 | F10 | J1939 PGN/SPN names and FMI text without a DBC | DM1 rows today show bare numbers | M |
 | F11 | Graphics panels: gauges, numeric displays, XY plot | Live demos, vehicle tests | M |
 
@@ -237,7 +246,7 @@ High value, large effort:
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 11: F12 and F14 are the biggest professional gaps and F13 the biggest single item; F4 and F9 are smaller wins for bench work.
+Suggested order after Phase 12: F12 and F14 are the biggest professional gaps and F13 the biggest single item.
 
 ## Notes on adapters
 

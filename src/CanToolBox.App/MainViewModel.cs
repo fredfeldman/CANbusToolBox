@@ -16,6 +16,7 @@ using CanToolBox.App.CanOpen;
 using CanToolBox.App.Compare;
 using CanToolBox.App.DbcEditor;
 using CanToolBox.App.Diagnostics;
+using CanToolBox.App.Health;
 using CanToolBox.App.Monitor;
 using CanToolBox.App.Recording;
 using CanToolBox.App.Scripts;
@@ -75,6 +76,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly BitActivity _bits = new();
     private readonly BusLoadMeter _load = new();
     private readonly TrafficCounters _counters = new();
+    private readonly BusHealthMonitor _health = new();
+    private readonly Dictionary<IBusChannel, EventHandler<BusStatus>> _statusHandlers = [];
     private readonly Dictionary<MessageKey, MessageRow> _messageRows = [];
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _filterDelay;
@@ -132,6 +135,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _dispatcher.AddSink(_bits);
         _dispatcher.AddSink(_load);
         _dispatcher.AddSink(_counters);
+        _dispatcher.AddSink(_health);
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(50), DispatcherPriority.Background, (_, _) => OnTick(), Dispatcher.CurrentDispatcher);
         _timer.Start();
         _filterDelay = new DispatcherTimer(TimeSpan.FromMilliseconds(300), DispatcherPriority.Background, (_, _) => ApplyFilter(), Dispatcher.CurrentDispatcher);
@@ -144,6 +148,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Transmit = new TransmitViewModel(() => ActiveChannel?.Channel, text => StatusText = text, _dbc);
         Scripts = new ScriptsViewModel(() => ActiveChannel?.Channel, _dbc, _dispatcher, text => StatusText = text);
         Diagnostics = new DiagnosticsViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
+        Health = new HealthViewModel(_health,
+            () => SelectedDevice is { } d && _adapters.FirstOrDefault(a => a.Id == d.AdapterId) is { } a ? (a, d) : null,
+            IsOpen, rate => SelectedNominalBitrate = rate, busy => IsBusy = busy, text => StatusText = text, dialogs);
         _canOpen = new CanOpenViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
 
         // Reverse engineering: the Bits tab, the DBC editor and the log comparison all end in "define a signal here".
@@ -278,6 +285,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The Diagnostics tab.</summary>
     public DiagnosticsViewModel Diagnostics { get; }
+
+    public HealthViewModel Health { get; }
 
     /// <summary>The Scripts tab.</summary>
     public ScriptsViewModel Scripts { get; }
@@ -803,6 +812,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             _load.SetBitrates(config.Channel, config.NominalBitrate, config.FdEnabled ? config.DataBitrate : config.NominalBitrate);
+            WatchHealth(channel, config);
             _dispatcher.Attach(channel);
             OpenChannels.Add(open);
             ChannelsChanged();
@@ -1026,18 +1036,26 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _timeBaseNs = 0;
         try
         {
+            int nominal = SelectedNominalBitrate > 0 ? SelectedNominalBitrate : 500_000;
+            int data = FdEnabled ? SelectedDataBitrate : nominal;
             (long count, DateTimeOffset? start) = await Task.Run(() =>
             {
                 using ILogReader reader = LogFormats.OpenReader(path);
                 long n = 0;
+                var seen = new HashSet<int>();
                 foreach (CanFrame frame in reader.ReadFrames())
                 {
                     _trace.Add(frame);
                     _stats.OnFrame(frame);
                     _bits.OnFrame(frame);
                     _counters.OnFrame(frame);
+                    // A log does not say its bitrate: the load is worked out at the rate in the connect bar.
+                    if (seen.Add(frame.Channel)) _health.SetBitrates(frame.Channel, frame.IsLin ? 19_200 : nominal, data);
+                    _health.OnFrame(frame);
                     n++;
                 }
+
+                _health.Finish();
 
                 return (n, reader.StartTime);
             });
@@ -1190,6 +1208,24 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         }
     }
 
+    /// <summary>Starts collecting bus health for a channel just opened: its bitrates, and its status as it changes.</summary>
+    private void WatchHealth(IBusChannel channel, BusConfig config)
+    {
+        int number = config.Channel;
+        _health.SetBitrates(number, config.NominalBitrate, config.FdEnabled ? config.DataBitrate : config.NominalBitrate);
+
+        _health.UpdateStatus(number, channel.Status);
+        EventHandler<BusStatus> handler = (_, status) => _health.UpdateStatus(number, status);
+        _statusHandlers[channel] = handler;
+        channel.StatusChanged += handler;
+    }
+
+    private void UnwatchHealth(OpenChannel open)
+    {
+        if (_statusHandlers.Remove(open.Channel, out EventHandler<BusStatus>? handler)) open.Channel.StatusChanged -= handler;
+        _health.EndChannel(open.Number);
+    }
+
     /// <summary>Closes one channel. Frames it already delivered stay in the trace.</summary>
     private async Task CloseChannelAsync(OpenChannel open)
     {
@@ -1199,6 +1235,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (wasActive) ActiveChannel = OpenChannels.LastOrDefault(o => !ReferenceEquals(o, open));
         OpenChannels.Remove(open);
         _load.RemoveChannel(open.Number);
+        UnwatchHealth(open);
         if (wasActive && ActiveChannel is null) ActiveChannel = OpenChannels.LastOrDefault();
         ChannelsChanged();
         if (!IsConnected) _loadText = string.Empty;
@@ -1233,6 +1270,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _bits.Clear();
         Bits.Clear();
         _counters.Reset();
+        _health.Reset();
         _history.Clear();
         _readSequence = _trace.TotalCount;
         _historySequence = _trace.TotalCount;
@@ -1323,6 +1361,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _rateText = string.Create(CultureInfo.InvariantCulture, $"{rate:N0}/s");
             _loadText = LoadText(_load.TakeLoad(now));
             UpdateCounters();
+            if (!_traceFromFile) _health.Tick(now);
+            Health.Refresh(_timeBaseNs);
         }
     }
 

@@ -124,6 +124,27 @@ internal static class Cli
             ],
             ScriptCommands.TestAsync,
             "cantoolbox test samples\\demo-tests.csx --device virtual:demo --dbc samples\\demo.dbc --junit results.xml"),
+        new("detect-bitrate", string.Empty, "Find a bus's bitrate by listening (listen-only) at each standard rate",
+            [
+                new("device", "DEVICE", "The device, as for the other commands; it must have a listen-only mode"),
+                new("rates", "LIST", "Rates to try, in order, such as 500k,250k,1M (default: the standard rates)"),
+                new("listen", "TIME", "The longest time to listen at each rate (default 1s)"),
+                new("all", null, "Try every rate and take the best, instead of stopping at the first clean one"),
+                new("fd", null, "Listen with CAN FD on, so FD frames count"),
+                new("data-bitrate", "RATE", "CAN FD data bitrate to listen with (default 2M)"),
+            ],
+            HealthCommands.DetectBitrateAsync,
+            "cantoolbox detect-bitrate --device pcan:usb1"),
+        new("health", "[LOG]", "Bus health of a log or a live bus: error frames by type and position, error counters, load",
+            [
+                .. Devices.BusOptions,
+                new("duration", "TIME", "With --device: stop after this long (otherwise Ctrl+C)"),
+                new("csv", "FILE", "Write the one-second history (load, frames, errors, TEC, REC, state) as CSV"),
+                new("errors", "N", "List the last N error frames"),
+                new("fail-on-errors", null, "Exit with 1 if there were error frames, error-passive or bus-off"),
+            ],
+            HealthCommands.HealthAsync,
+            "cantoolbox health trace.blf --bitrate 250k --errors 20"),
     ];
 
     /// <param name="network">The virtual buses to use (tests give their own).</param>

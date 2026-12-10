@@ -157,7 +157,7 @@ public sealed class CannelloniChannel : BusChannelBase
             pos += dataLength;
             if ((canId & ErrFlag) != 0)
             {
-                frames.Add(CanFrame.ErrorFrame(data[..Math.Min(8, data.Length)].ToArray()));
+                frames.Add(CanErrorInfo.FromSocketCan(canId, data[..Math.Min(8, data.Length)]).ToFrame());
                 continue;
             }
 

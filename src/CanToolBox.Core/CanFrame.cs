@@ -221,7 +221,7 @@ public sealed record CanFrame
     public override string ToString()
     {
         if (IsLin && IsError) return $"LIN {Id:X2} ERROR {LinErrorKind}";
-        if (IsError) return $"ERROR {DataText()}";
+        if (IsError) return $"ERROR {CanErrorInfo.Describe(this)}";
         return Format switch
         {
             FrameFormat.Xl => $"XL {Id:X3} SDT={Xl.Sdt:X2} VCID={Xl.Vcid:X2} AF={Xl.AcceptanceField:X8} [{Length}] {DataText(16)}",

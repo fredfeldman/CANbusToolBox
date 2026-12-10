@@ -140,7 +140,7 @@ public sealed class DemoEcu : IAsyncDisposable
     {
         await foreach (CanFrame frame in _channel.Received.ReadAllAsync(ct).ConfigureAwait(false))
         {
-            if (frame.Direction != FrameDirection.Rx) continue;
+            if (frame.Direction != FrameDirection.Rx || frame.IsError) continue;
             if (!frame.IsExtended && frame.Id == Obd.FunctionalRequestId && frame.Length >= 2)
             {
                 ReadOnlySpan<byte> d = frame.Data.Span;

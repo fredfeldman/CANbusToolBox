@@ -8,6 +8,7 @@
         xmlns:bits="clr-namespace:CanToolBox.App.Bits"
         xmlns:dbced="clr-namespace:CanToolBox.App.DbcEditor"
         xmlns:cmp="clr-namespace:CanToolBox.App.Compare"
+        xmlns:health="clr-namespace:CanToolBox.App.Health"
         xmlns:avalon="http://icsharpcode.net/sharpdevelop/avalonedit"
         mc:Ignorable="d"
         d:DataContext="{d:DesignInstance Type=local:MainViewModel}"
@@ -602,6 +603,113 @@
                         </StackPanel>
                         <ListBox ItemsSource="{Binding Files}" FontFamily="Consolas" AutomationProperties.Name="Recorded files" />
                     </DockPanel>
+                </TabItem>
+                <TabItem Header="Bus health" DataContext="{Binding Health}">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="360" MinWidth="250" />
+                            <ColumnDefinition Width="5" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.Resources>
+                            <Style TargetType="Button">
+                                <Setter Property="Margin" Value="2" />
+                                <Setter Property="Padding" Value="8,2" />
+                            </Style>
+                            <Style TargetType="GroupBox">
+                                <Setter Property="Margin" Value="2,6,2,0" />
+                                <Setter Property="Padding" Value="4" />
+                            </Style>
+                            <Style TargetType="DataGrid">
+                                <Setter Property="AutoGenerateColumns" Value="False" />
+                                <Setter Property="IsReadOnly" Value="True" />
+                                <Setter Property="HeadersVisibility" Value="Column" />
+                                <Setter Property="GridLinesVisibility" Value="None" />
+                                <Setter Property="CanUserAddRows" Value="False" />
+                                <Setter Property="SelectionMode" Value="Single" />
+                            </Style>
+                        </Grid.Resources>
+                        <ScrollViewer Grid.Column="0" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Margin="4">
+                                <WrapPanel>
+                                    <TextBlock Style="{StaticResource Label}" Text="Channel" />
+                                    <ComboBox Width="60" Margin="2" ItemsSource="{Binding Channels}" SelectedItem="{Binding SelectedChannel}"
+                                              AutomationProperties.Name="Health channel" />
+                                    <TextBlock Style="{StaticResource Label}" Text="Show" />
+                                    <ComboBox Width="80" Margin="2" ItemsSource="{Binding Windows}" SelectedItem="{Binding SelectedWindow}"
+                                              AutomationProperties.Name="Chart time span" />
+                                    <Button Content="Export CSV…" Command="{Binding ExportCsvCommand}" ToolTip="Save the one-second history of every channel" />
+                                    <Button Content="Reset" Command="{Binding ResetCountsCommand}" ToolTip="Start counting again (Clear does this too)" />
+                                </WrapPanel>
+                                <TextBlock Margin="2,8,2,0" Text="{Binding FramesText}" TextWrapping="Wrap" />
+                                <TextBlock Margin="2,2,2,0" Text="{Binding ErrorsText}" TextWrapping="Wrap" />
+                                <TextBlock Margin="2,2,2,0" Text="{Binding LoadText}" TextWrapping="Wrap" />
+                                <TextBlock Margin="2,2,2,0" Text="{Binding CountersText}" TextWrapping="Wrap" />
+                                <TextBlock Margin="2,2,2,0" FontWeight="SemiBold" Text="{Binding StateText}" TextWrapping="Wrap" />
+                                <GroupBox Header="Error types">
+                                    <DataGrid ItemsSource="{Binding TypeRows}" MaxHeight="190" AutomationProperties.Name="Error types">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Type" Binding="{Binding Name}" Width="*" />
+                                            <DataGridTextColumn Header="Count" Binding="{Binding Count, StringFormat=N0}" Width="70" />
+                                            <DataGridTextColumn Header="Share" Binding="{Binding Share}" Width="60" />
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </GroupBox>
+                                <GroupBox Header="Where in the frame">
+                                    <DataGrid ItemsSource="{Binding FieldRows}" MaxHeight="190" AutomationProperties.Name="Error positions">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="Field" Binding="{Binding Name}" Width="*" />
+                                            <DataGridTextColumn Header="Count" Binding="{Binding Count, StringFormat=N0}" Width="70" />
+                                            <DataGridTextColumn Header="Share" Binding="{Binding Share}" Width="60" />
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </GroupBox>
+                                <GroupBox Header="Bitrate detection">
+                                    <StackPanel>
+                                        <TextBlock Margin="2" Text="{Binding DetectText}" TextWrapping="Wrap" />
+                                        <WrapPanel>
+                                            <Button Content="Detect" Command="{Binding DetectCommand}" ToolTip="Listen-only at each standard rate on the device in the connect bar" />
+                                            <Button Content="Stop" Command="{Binding CancelDetectCommand}" />
+                                            <Button Content="Use this bitrate" Command="{Binding UseDetectedCommand}" ToolTip="Put the rate found into the connect bar" />
+                                        </WrapPanel>
+                                        <WrapPanel>
+                                            <CheckBox Margin="4,4,8,4" VerticalAlignment="Center" Content="Try every rate" IsChecked="{Binding TryAllRates}"
+                                                      ToolTip="Try every rate and take the best, instead of stopping at the first clean one" />
+                                            <TextBlock Style="{StaticResource Label}" Text="Listen" />
+                                            <TextBox Width="40" Margin="2" Text="{Binding ListenSeconds}" AutomationProperties.Name="Listen seconds per rate" />
+                                            <TextBlock Style="{StaticResource Label}" Text="s per rate" />
+                                        </WrapPanel>
+                                        <ListBox ItemsSource="{Binding DetectLines}" FontFamily="Consolas" MinHeight="40" MaxHeight="200"
+                                                 AutomationProperties.Name="Bitrate detection results" />
+                                    </StackPanel>
+                                </GroupBox>
+                            </StackPanel>
+                        </ScrollViewer>
+                        <GridSplitter Grid.Column="1" Width="5" HorizontalAlignment="Stretch" />
+                        <Grid Grid.Column="2">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="*" MinHeight="70" />
+                                <RowDefinition Height="*" MinHeight="70" />
+                                <RowDefinition Height="*" MinHeight="70" />
+                                <RowDefinition Height="5" />
+                                <RowDefinition Height="200" MinHeight="60" />
+                            </Grid.RowDefinitions>
+                            <health:HealthChart Grid.Row="0" Kind="Load" Samples="{Binding History}" WindowSeconds="{Binding WindowSeconds}" TimeBaseNs="{Binding TimeBaseNs}" />
+                            <health:HealthChart Grid.Row="1" Kind="Errors" Samples="{Binding History}" WindowSeconds="{Binding WindowSeconds}" TimeBaseNs="{Binding TimeBaseNs}" />
+                            <health:HealthChart Grid.Row="2" Kind="Counters" Samples="{Binding History}" WindowSeconds="{Binding WindowSeconds}" TimeBaseNs="{Binding TimeBaseNs}" />
+                            <GridSplitter Grid.Row="3" Height="5" HorizontalAlignment="Stretch" />
+                            <DataGrid Grid.Row="4" ItemsSource="{Binding RecentErrors}" AutomationProperties.Name="Recent error frames">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Time" Binding="{Binding Time}" Width="100" />
+                                    <DataGridTextColumn Header="Ch" Binding="{Binding Channel}" Width="35" />
+                                    <DataGridTextColumn Header="Error" Binding="{Binding Type}" Width="150" />
+                                    <DataGridTextColumn Header="Position" Binding="{Binding Position}" Width="150" />
+                                    <DataGridTextColumn Header="Direction" Binding="{Binding Direction}" Width="80" />
+                                    <DataGridTextColumn Header="TEC / REC" Binding="{Binding Counters}" Width="*" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </Grid>
                 </TabItem>
                 <TabItem Header="Scripts" DataContext="{Binding Scripts}">
                     <Grid>

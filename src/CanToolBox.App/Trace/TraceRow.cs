@@ -37,8 +37,8 @@ public sealed class TraceRow
             Id = "-";
             Type = "Error";
             Dlc = string.Empty;
-            Length = frame.Length.ToString(CultureInfo.InvariantCulture);
-            Data = frame.DataText();
+            Length = string.Empty;
+            Data = CanErrorInfo.Describe(frame);
             return;
         }
 

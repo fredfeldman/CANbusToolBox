@@ -21,6 +21,9 @@ public interface IFileDialogs
     /// <summary>Asks where to save binary data read from an ECU; null when cancelled.</summary>
     string? PickBinaryToSave(string suggestedName);
 
+    /// <summary>Asks where to save a CSV file; null when cancelled.</summary>
+    string? PickCsvToSave(string title, string suggestedName);
+
     /// <summary>Asks where to export decoded signals; the file type chosen picks the format. Null when cancelled.</summary>
     SignalExportTarget? PickSignalExport(string suggestedName);
 

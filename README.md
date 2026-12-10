@@ -52,6 +52,21 @@ The **Channel** picker chooses the active channel: the one the Send box, Replay 
 | CSV | `.csv` | ✓ | ✓ | One row per frame; keeps CAN XL and LIN frames |
 | candump | `.log` | ✓ | ✓ | `candump -L` format; channel 1 is `can0`. Keeps CAN XL |
 
+## Bus health
+
+The **Bus health** tab is for wiring, termination and bitrate trouble. Per channel it shows:
+
+- **Error frames** by type (bit, stuff, form, CRC, ACK, overload) and by where in the frame they happened (arbitration, control, data, CRC, ACK, end of frame), and whether this node was sending or receiving. Each adapter's own error report (SocketCAN/gs_usb and cannelloni, PCAN, Vector) is turned into the same form, so the trace also shows "Stuff error in data field, receiving" instead of raw bytes. Adapters that report no details (Kvaser, older logs) count as "Unknown error".
+- **History charts**, one value per second: bus load, error frames per second, and TEC/REC with the error-warning (96) and error-passive (128) lines. Hover for the value of a second. Up to an hour is kept; **Export CSV…** saves it.
+- Average and peak load, the highest TEC and REC, the worst bus state, and how often the channel went error-passive or bus-off.
+- The last 200 error frames.
+
+An opened log is analysed too; its load is worked out at the bitrate in the connect bar.
+
+**Bitrate detection** finds the rate of an unknown bus: pick the device in the connect bar (not connected) and press **Detect**. It opens the device listen-only at each standard rate (500k, 250k, 125k, 1M, 100k, 83.3k, 50k, 800k, 33.3k, 20k, 10k), listens up to a second, and stops at the first rate with 20 clean frames; **Try every rate** takes the best instead. **Use this bitrate** puts the rate into the connect bar. Devices without a listen-only mode are refused, because trying wrong rates on them would send error flags onto the bus. Something else on the bus has to acknowledge frames, or the senders only repeat their first frame.
+
+The demo device runs at 500 kbit/s. Open it at another rate to see what a wrong bitrate looks like: only stuff and form errors, and the receive error counter climbing to error-passive.
+
 ## Filter syntax
 
 Type into the Filter box; it applies to Trace and Per ID (the recording gets every frame, unless **Record only** is set in the Recording tab).
@@ -186,6 +201,9 @@ cantoolbox export trace.mf4 signals.csv --dbc powertrain.dbc
 cantoolbox replay trace.blf --device slcan:COM5 --bitrate 500k --speed 2
 cantoolbox run blink.csx --device virtual:demo --dbc samples\demo.dbc
 cantoolbox test samples\demo-tests.csx --device virtual:demo --dbc samples\demo.dbc --junit results.xml --html results.html
+cantoolbox detect-bitrate --device pcan:usb1
+cantoolbox health trace.blf --bitrate 250k --errors 20 --csv health.csv
+cantoolbox health --device virtual:demo --duration 1m --fail-on-errors
 ```
 
 | Command | What it does |
@@ -197,6 +215,8 @@ cantoolbox test samples\demo-tests.csx --device virtual:demo --dbc samples\demo.
 | `replay LOG` | Sends a log onto a bus with its timing; `--speed`, `--loop`, `--filter`, `--duration` |
 | `run SCRIPT` | Runs a script as the Scripts tab does, until it ends, Ctrl+C or `--timeout` |
 | `test SCRIPT` | Runs a test sequence; `--junit` and `--html` write reports, `--timeout` (default 10 min) limits the run |
+| `detect-bitrate` | Finds the bus's bitrate by listening (listen-only) at each standard rate; `--rates 500k,250k` tries only those, `--listen` sets the time per rate, `--all` tries every rate. Exit code 1 when no rate fits |
+| `health [LOG]` | Bus health of a log, or of a live bus with `--device` until `--duration` or Ctrl+C: error frames by type and position, load, error counters and states. `--errors N` lists the last N error frames, `--csv` writes the one-second history, `--fail-on-errors` exits with 1 after any error frame, error-passive or bus-off |
 
 `--device` takes `adapter:id` from `devices` (`virtual:demo`, `slcan:COM5`, `pcan:…`), part of a device's name, a `socketcand://host/can0` or `cannelloni://host` URL, or a log file, which then plays as the bus (`--playback-speed 0` for as fast as possible). The bus options are `--bitrate` (500k by default, 19.2k on LIN), `--fd`, `--data-bitrate` and `--listen-only`. `run`, `test` and `record` load DBC and LDF files with `--dbc`, given once per file; `run` and `test` record the bus with `--log FILE`. `cantoolbox COMMAND --help` lists every option.
 
@@ -276,7 +296,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 
 | Project | What it holds |
 |---|---|
-| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bit activity and log comparison, bus load, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text, LIN protected IDs and checksums |
+| `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bit activity and log comparison, bus load, error frame decoding, bus health history, bitrate detection, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text, LIN protected IDs and checksums |
 | `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator, the demo ECU's and CANopen node's bus node, the LIN demo |
 | `src/CanToolBox.Adapters.Slcan` | SLCAN / Lawicel serial adapters (CANable, USBtin, …) |
 | `src/CanToolBox.Adapters.GsUsb` | candleLight / gs_usb over WinUSB |
@@ -290,7 +310,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API with test blocks and checks, JUnit and HTML test reports, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
-| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run and test |
+| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate and health |
 | `tests/CanToolBox.Tests` | xUnit tests |
 | `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
 

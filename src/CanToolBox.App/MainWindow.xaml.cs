@@ -135,6 +135,17 @@ public partial class MainWindow : Window, IFileDialogs
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
+    public string? PickCsvToSave(string title, string suggestedName)
+    {
+        var dialog = new SaveFileDialog
+        {
+            Title = title,
+            Filter = "CSV (*.csv)|*.csv|All files (*.*)|*.*",
+            FileName = suggestedName,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
     public SignalExportTarget? PickSignalExport(string suggestedName)
     {
         var dialog = new SaveFileDialog

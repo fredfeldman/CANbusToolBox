@@ -260,7 +260,7 @@ internal static class GsUsbProtocol
 
         int? tec = (canId & ErrCnt) != 0 ? data[6] : null;
         int? rec = (canId & ErrCnt) != 0 ? data[7] : null;
-        CanFrame? frame = (canId & (ErrProt | ErrAck | ErrBusError)) != 0 ? CanFrame.ErrorFrame(data.ToArray()) : null;
+        CanFrame? frame = (canId & (ErrProt | ErrAck | ErrBusError)) != 0 ? CanErrorInfo.FromSocketCan(canId, data).ToFrame() : null;
         return (frame, state, tec, rec);
     }
 
