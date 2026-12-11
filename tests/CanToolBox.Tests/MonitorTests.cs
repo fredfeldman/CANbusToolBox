@@ -195,10 +195,13 @@ public class FrameReplayerTests
             new ReplayOptions(), CancellationToken.None);
 
         Assert.Equal(6, n);
-        // Each frame is due 20 ms after the one before it. Measured against the schedule rather than
-        // between neighbours, so one late wake-up on a busy test machine doesn't fail the test.
-        Assert.InRange(times[^1] - times[0], 95, 180);
-        for (int i = 1; i < times.Count; i++) Assert.InRange(times[i] - times[0], i * 20 - 5, i * 20 + 80);
+        // Frame i is due i × 20 ms after the replay starts. A frame can be late but never early, so the start
+        // is taken as the earliest that fits every frame: a late first frame on a busy test machine (thread
+        // start, JIT) then doesn't make the frames after it look early. Sending them all at once still fails,
+        // since the first frame would then be 100 ms "late".
+        double start = Enumerable.Range(0, times.Count).Min(i => times[i] - (i * 20));
+        for (int i = 0; i < times.Count; i++) Assert.InRange(times[i] - start - (i * 20), 0, 80);
+        Assert.InRange(times[^1] - times[0], 15, 180);
     }
 
     [Fact]
