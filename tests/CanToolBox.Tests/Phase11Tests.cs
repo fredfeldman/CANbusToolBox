@@ -236,7 +236,9 @@ public sealed class CommandLineTests : IDisposable
         File.WriteAllText(script, """
             await Test("engine data", async () => CheckEqual(8, (await WaitForFrame(0x0C0, 1000)).Data.Length, "length"));
             await Test("engine speed", async () => CheckRange(await WaitForSignal("EngineSpeed", 1000), 0, 8000, "EngineSpeed"));
-            await Test("VIN", async () => CheckEqual("CTBDEMO0123456789", Encoding.ASCII.GetString(await OpenUds().ReadDataAsync(0xF190)), "VIN"));
+            var uds = OpenUds();
+            uds.ResponseTimeout = TimeSpan.FromSeconds(5); // slow CI runners have missed the 1 s default
+            await Test("VIN", async () => CheckEqual("CTBDEMO0123456789", Encoding.ASCII.GetString(await uds.ReadDataAsync(0xF190)), "VIN"));
             """);
         (int code, string output, string error) = await Run("test", script, "--device", "virtual:demo", "--dbc", Dbc, "--junit", P("r.xml"), "--html", P("r.html"), "--log", P("bus.blf"));
         Assert.True(code == 0, output + error);

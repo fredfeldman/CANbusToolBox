@@ -150,7 +150,7 @@ public class Phase7FlashTests
             0x31 => [[0x71, 0x01, r[2], r[3]]], // no status record
             _ => [[0x7F, r[0], 0x11]],
         });
-        var uds = new UdsClient(ecu.Tester);
+        var uds = new UdsClient(ecu.Tester) { ResponseTimeout = TimeSpan.FromSeconds(5) };
         var steps = new List<string>();
         var options = new FlashOptions { ExtendedSessionFirst = false, Session = null, SecurityLevel = null, EraseRoutine = null, ResetAfter = false };
         await new UdsFlasher(uds).FlashAsync(FirmwareImage.FromBytes(0x1000, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), options, new SyncProgress<FlashProgress>(p => steps.Add(p.Step)));
@@ -164,7 +164,7 @@ public class Phase7FlashTests
         await using var ecu = new ScriptedEcu(r => r[0] == 0x36 && r[1] == 2
             ? [[0x76, 0x01], [0x76, 0x02]] // the answer to block 1 once more, then the real one
             : [[(byte)(r[0] + 0x40), r[1]]]);
-        var uds = new UdsClient(ecu.Tester);
+        var uds = new UdsClient(ecu.Tester) { ResponseTimeout = TimeSpan.FromSeconds(5) };
         Assert.Empty(await uds.TransferDataAsync(1, new byte[] { 0xAA }));
         Assert.Empty(await uds.TransferDataAsync(2, new byte[] { 0xBB }));
 

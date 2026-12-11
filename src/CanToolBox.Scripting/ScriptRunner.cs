@@ -587,6 +587,9 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
     private void End(ScriptRunState state, string? message, bool flushSends)
     {
         if (!IsRunning) return;
+
+        // The message goes out before the state changes: whoever waits for IsRunning to turn false then reads it.
+        if (message is not null) Write(state == ScriptRunState.Failed ? ScriptOutputKind.Error : ScriptOutputKind.Info, message);
         State = state;
 
         // A script that finished or stopped itself still gets the frames it queued; one stopped from outside or failed does not.
@@ -595,7 +598,6 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         _urgentSends.Writer.TryComplete();
         Loop.RequestStop();
         DisposeClients();
-        if (message is not null) Write(state == ScriptRunState.Failed ? ScriptOutputKind.Error : ScriptOutputKind.Info, message);
 
         // Whoever waits for the script to start or for console code to finish stops waiting now, even when
         // the script's thread is stuck in a loop that never awaits.

@@ -105,7 +105,7 @@ public class IsoTpAddressingTests
     public async Task TheDemoBodyControllerAnswersWithExtendedAddressing()
     {
         await using var bench = new DemoEcuBench();
-        var uds = new UdsClient(bench.Add(new IsoTpChannel(Tester, bench.Send)));
+        var uds = new UdsClient(bench.Add(new IsoTpChannel(Tester, bench.Send))) { ResponseTimeout = TimeSpan.FromSeconds(5) };
         Assert.Equal(DemoEcu.Vin, Encoding.ASCII.GetString(await uds.ReadDataAsync(0xF190)));
         byte[] longRecord = await uds.ReadDataAsync(0x0301); // 120 bytes: FF and CFs with the address byte
         Assert.Equal(120, longRecord.Length);

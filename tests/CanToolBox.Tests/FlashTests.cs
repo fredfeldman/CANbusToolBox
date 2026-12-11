@@ -221,6 +221,7 @@ public class ScriptDiagnosticsTests
     {
         string output = await RunAgainstDemoEcuAsync("""
             var uds = OpenUds(log: true);
+            uds.ResponseTimeout = TimeSpan.FromSeconds(5); // slow CI runners have missed the 1 s default
             Print("VIN " + Encoding.ASCII.GetString(await uds.ReadDataAsync(0xF190)));
             await uds.StartSessionAsync(3);
             Print("unlocked " + await uds.UnlockAsync(1, SeedKey("demo")));
