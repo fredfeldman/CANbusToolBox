@@ -285,10 +285,29 @@ public static class SeedKeyAlgorithms
     }
 }
 
-/// <summary>A UDS (ISO 14229) client over one ISO-TP connection.</summary>
-public sealed class UdsClient(IsoTpChannel transport)
+/// <summary>A transport under UDS that did not deliver: ISO-TP on CAN (<see cref="IsoTpException"/>) or DoIP (<see cref="DoIpException"/>).</summary>
+public class UdsTransportException(string message, Exception? innerException = null) : Exception(message, innerException);
+
+/// <summary>What UDS needs from the layer below: ISO-TP on CAN (<see cref="IsoTpChannel"/>) or DoIP (<see cref="DoIpChannel"/>).</summary>
+public interface IUdsTransport
 {
-    public IsoTpChannel Transport { get; } = transport;
+    /// <summary>Sends one whole request.</summary>
+    Task SendAsync(ReadOnlyMemory<byte> message, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The next whole message, where <paramref name="timeout"/> covers the wait for it to start; a
+    /// <see cref="TimeoutException"/> when nothing starts in time, a <see cref="UdsTransportException"/> when it breaks off.
+    /// </summary>
+    Task<byte[]> ReceiveStartedWithinAsync(TimeSpan timeout, CancellationToken cancellationToken = default);
+
+    /// <summary>Drops messages received but not read yet, before a new request.</summary>
+    void DiscardReceived();
+}
+
+/// <summary>A UDS (ISO 14229) client over one ISO-TP connection or one DoIP target.</summary>
+public sealed class UdsClient(IUdsTransport transport)
+{
+    public IUdsTransport Transport { get; } = transport;
 
     /// <summary>
     /// How long to wait for a response to start (P2 client): until its single frame or first frame. A long
@@ -353,7 +372,7 @@ public sealed class UdsClient(IsoTpChannel transport)
                 return response;
             }
         }
-        catch (Exception ex) when (ex is TimeoutException or IsoTpException)
+        catch (Exception ex) when (ex is TimeoutException or UdsTransportException)
         {
             Exchanged?.Invoke(this, new(request, null, ex.Message, clock.Elapsed));
             throw;
@@ -565,7 +584,7 @@ public sealed class UdsClient(IsoTpChannel transport)
             {
                 return await TransferDataAsync(counter, data, ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is TimeoutException or IsoTpException && attempt < TransferRetries)
+            catch (Exception ex) when (ex is TimeoutException or UdsTransportException && attempt < TransferRetries)
             {
             }
         }

@@ -193,7 +193,7 @@ public sealed class UdsFlasher(UdsClient uds)
             if (communication) await Uds.RequestAsync([0x28, 0x80, 0x01], expectResponse: false, cancellationToken: CancellationToken.None).ConfigureAwait(false);
             if (dtcSetting) await Uds.RequestAsync([0x85, 0x81], expectResponse: false, cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is TimeoutException or IsoTpException or IOException or InvalidOperationException or ObjectDisposedException)
+        catch (Exception ex) when (ex is TimeoutException or UdsTransportException or IOException or InvalidOperationException or ObjectDisposedException)
         {
             step("Could not undo the quiet bus: " + ex.Message, -1);
         }

@@ -2,7 +2,10 @@ using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using CanToolBox.Adapters.Virtual;
 using CanToolBox.Core;
 using CanToolBox.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -15,6 +18,21 @@ public sealed record DiagLogLine(string Time, string Direction, string Text, boo
 
 /// <summary>One row of the results table.</summary>
 public sealed record DiagResult(string Item, string Value);
+
+/// <summary>A DoIP entity that answered vehicle identification.</summary>
+public sealed record DoIpEntityRow(DoIpEntity Entity)
+{
+    public string Address => Entity.EndPoint.Address.ToString();
+
+    public string LogicalAddress => DoIp.Address(Entity.LogicalAddress);
+
+    public string Vin => Entity.Vin;
+
+    public string Eid => Entity.EidText;
+
+    /// <summary>Where to connect: entities answer discovery from their TCP_DATA port.</summary>
+    public string HostText => Entity.EndPoint.Port == DoIp.Port ? Address : Entity.EndPoint.ToString();
+}
 
 /// <summary>A J1939 node seen on the bus: its claimed NAME and its latest DM1.</summary>
 public sealed partial class J1939NodeRow(byte address) : ObservableObject
@@ -45,6 +63,8 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     private J1939Node? _j1939;
     private CancellationTokenSource? _operation;
     private DateTime _lastTesterPresent;
+    private DoIpConnection? _doIp;
+    private DemoDoIpGateway? _demoGateway;
 
     public DiagnosticsViewModel(Func<IBusChannel?> channel, FrameDispatcher dispatcher, Action<string> report, IFileDialogs dialogs)
     {
@@ -77,6 +97,47 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
 
     [ObservableProperty]
     public partial bool IsBusy { get; set; }
+
+    // UDS transport: ISO-TP on the bus, or DoIP.
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(UsesIsoTp))]
+    public partial bool UseDoIp { get; set; }
+
+    public bool UsesIsoTp => !UseDoIp;
+
+    [ObservableProperty]
+    public partial string DoIpHostText { get; set; } = "127.0.0.1";
+
+    [ObservableProperty]
+    public partial string DoIpTesterText { get; set; } = "0E80";
+
+    [ObservableProperty]
+    public partial string DoIpTargetText { get; set; } = "1001";
+
+    public IReadOnlyList<string> ActivationTypes { get; } = ["00 Default", "01 WWH-OBD", "E0 Central security"];
+
+    [ObservableProperty]
+    public partial string SelectedActivationType { get; set; } = "00 Default";
+
+    [ObservableProperty]
+    public partial string DoIpStatus { get; set; } = "Not connected.";
+
+    [ObservableProperty]
+    public partial bool IsDoIpConnected { get; set; }
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DemoGatewayButtonText))]
+    public partial bool IsDemoGatewayRunning { get; set; }
+
+    public string DemoGatewayButtonText => IsDemoGatewayRunning ? "Stop demo gateway" : "Start demo gateway";
+
+    public ObservableCollection<DoIpEntityRow> DoIpEntities { get; } = [];
+
+    [ObservableProperty]
+    public partial bool HasDoIpEntities { get; set; }
+
+    [ObservableProperty]
+    public partial DoIpEntityRow? SelectedDoIpEntity { get; set; }
 
     // ISO-TP addressing.
     [ObservableProperty]
@@ -212,10 +273,18 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
 
         // Not while an operation runs: a TesterPresent in the middle of a segmented transfer would break it off
         // at the ECU, and the operation's own requests keep the session alive meanwhile.
-        if (KeepAlive && !IsBusy && channel is not null && DateTime.UtcNow - _lastTesterPresent > TimeSpan.FromSeconds(2))
+        if (KeepAlive && !IsBusy && DateTime.UtcNow - _lastTesterPresent > TimeSpan.FromSeconds(2))
         {
-            _lastTesterPresent = DateTime.UtcNow;
-            _ = SendTesterPresentAsync(channel);
+            if (UseDoIp && _doIp is { } connection)
+            {
+                _lastTesterPresent = DateTime.UtcNow;
+                _ = SendTesterPresentAsync(connection);
+            }
+            else if (!UseDoIp && channel is not null)
+            {
+                _lastTesterPresent = DateTime.UtcNow;
+                _ = SendTesterPresentAsync(channel);
+            }
         }
 
         while (_pendingUi.TryDequeue(out Action? action)) action();
@@ -241,17 +310,42 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         _operation?.Cancel();
         Reattach(null);
+        DoIpConnection? connection = _doIp;
+        _doIp = null;
+        connection?.Dispose();
+        DemoDoIpGateway? gateway = _demoGateway;
+        _demoGateway = null;
+        gateway?.DisposeAsync().AsTask().GetAwaiter().GetResult();
     }
 
+    /// <summary>OBD-II and J1939: they need the bus.</summary>
     private bool CanRun() => IsConnected && !IsBusy;
 
-    private bool CanFlash() => CanRun() && Firmware is not null;
+    /// <summary>UDS and flashing: they need the bus or a DoIP connection, as chosen.</summary>
+    private bool CanRunUds() => !IsBusy && (UseDoIp ? IsDoIpConnected : IsConnected);
+
+    private bool CanFlash() => CanRunUds() && Firmware is not null;
 
     private bool CanStop() => IsBusy;
+
+    private bool CanConnectDoIp() => !IsDoIpConnected && !IsBusy;
+
+    private bool CanDisconnectDoIp() => IsDoIpConnected && !IsBusy;
+
+    private bool CanDiscover() => !IsBusy;
 
     partial void OnIsConnectedChanged(bool value) => NotifyAll();
 
     partial void OnIsBusyChanged(bool value) => NotifyAll();
+
+    partial void OnUseDoIpChanged(bool value) => NotifyAll();
+
+    partial void OnIsDoIpConnectedChanged(bool value) => NotifyAll();
+
+    partial void OnSelectedDoIpEntityChanged(DoIpEntityRow? value)
+    {
+        if (value is not null) DoIpHostText = value.HostText;
+    }
 
     partial void OnSourceAddressTextChanged(string value) => Reattach(_attached);
 
@@ -263,6 +357,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             StartRoutineCommand, RoutineResultsCommand, SendRawCommand, ReadVinCommand, SupportedPidsCommand, ReadPidCommand,
             ReadAllPidsCommand, ReadObdDtcsCommand, ClearObdDtcsCommand, FreezeFrameCommand, ClaimAddressCommand,
             RequestAddressClaimsCommand, RequestDm1Command, RequestDm2Command, ClearDm2Command, FlashCommand, UploadCommand, StopCommand,
+            DiscoverDoIpCommand, ConnectDoIpCommand, DisconnectDoIpCommand,
         })
         {
             c.NotifyCanExecuteChanged();
@@ -271,7 +366,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
 
     // ---- UDS ----------------------------------------------------------------------------------
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task StartSession() => RunUds("Session", async (uds, ct) =>
     {
         byte session = byte.Parse(SelectedSession.AsSpan(0, 1), CultureInfo.InvariantCulture);
@@ -284,14 +379,14 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         }
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task Reset() => RunUds("ECU reset", async (uds, ct) =>
     {
         await uds.ResetAsync(1, ct);
         Result("ECU reset", "done (hard reset)");
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task Unlock() => RunUds("Security access", async (uds, ct) =>
     {
         if (SelectedAlgorithm is not { } algorithm) throw new InvalidOperationException("Pick a seed→key algorithm.");
@@ -310,7 +405,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         Result("Level " + level, "unlocked");
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task ReadDid() => RunUds("Read DID", async (uds, ct) =>
     {
         foreach (ushort did in ParseDids(DidText))
@@ -328,7 +423,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         }
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task WriteDid() => RunUds("Write DID", async (uds, ct) =>
     {
         ushort did = ParseDids(DidText).Single();
@@ -337,7 +432,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         Result($"{did:X4}", $"written: {UdsClient.Hex(data)}");
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task ReadUdsDtcs() => RunUds("Read DTCs", async (uds, ct) =>
     {
         (byte mask, IReadOnlyList<UdsDtc> dtcs) = await uds.ReadDtcsAsync(0xFF, ct);
@@ -346,14 +441,14 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         foreach (UdsDtc d in dtcs) Result(d.Name, $"status 0x{d.Status:X2}: {d.StatusText}");
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task ClearUdsDtcs() => RunUds("Clear DTCs", async (uds, ct) =>
     {
         await uds.ClearDtcsAsync(0xFFFFFF, ct);
         Result("DTCs", "cleared");
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task StartRoutine() => RunUds("Routine", async (uds, ct) =>
     {
         ushort id = ParseDids(RoutineText).Single();
@@ -361,7 +456,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         Result($"Routine {id:X4}", "started" + (status.Length > 0 ? $", status {UdsClient.Hex(status)}" : string.Empty));
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task RoutineResults() => RunUds("Routine", async (uds, ct) =>
     {
         ushort id = ParseDids(RoutineText).Single();
@@ -369,7 +464,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         Result($"Routine {id:X4}", "results: " + (status.Length > 0 ? UdsClient.Hex(status) : "(none)"));
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task SendRaw() => RunUds("Request", async (uds, ct) =>
     {
         byte[] request = UdsClient.ParseHex(RawRequestText);
@@ -480,7 +575,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         _pendingUi.Enqueue(() => FlashStep = $"Done in {seconds:0.0} s");
     });
 
-    [RelayCommand(CanExecute = nameof(CanRun))]
+    [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task Upload()
     {
         uint address;
@@ -658,7 +753,20 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         SeparationTime = ParseByte(SeparationTimeText, "STmin", hex: false),
     };
 
-    private Task RunUds(string title, Func<UdsClient, CancellationToken, Task> body) => Run(title, async (channel, ct) =>
+    private Task RunUds(string title, Func<UdsClient, CancellationToken, Task> body)
+    {
+        if (!UseDoIp) return RunUdsOnBus(title, body);
+        return RunCore(title, async ct =>
+        {
+            DoIpConnection connection = _doIp ?? throw new InvalidOperationException("Connect to the DoIP entity first.");
+            using DoIpChannel transport = connection.OpenChannel(DoIp.ParseAddress(DoIpTargetText, "target address"));
+            var uds = new UdsClient(transport);
+            uds.Exchanged += (_, e) => LogExchange(e.Request, e.Response, e.Error, e.Duration);
+            await body(uds, ct);
+        });
+    }
+
+    private Task RunUdsOnBus(string title, Func<UdsClient, CancellationToken, Task> body) => Run(title, async (channel, ct) =>
     {
         using var transport = new IsoTpChannel(TransportOptions(), (f, c) => channel.SendAsync(f, c));
         transport.Problem += (_, p) => Log("!", p, true);
@@ -701,19 +809,25 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         await body(node, ct);
     });
 
-    private async Task Run(string title, Func<IBusChannel, CancellationToken, Task> body)
+    private Task Run(string title, Func<IBusChannel, CancellationToken, Task> body)
     {
-        if (_channel() is not { } channel) return;
+        if (_channel() is not { } channel) return Task.CompletedTask;
+        return RunCore(title, ct => body(channel, ct));
+    }
+
+    private async Task RunCore(string title, Func<CancellationToken, Task> body)
+    {
         Results.Clear();
         IsBusy = true;
         _operation = new CancellationTokenSource();
         Log("·", title, false);
         try
         {
-            await Task.Run(() => body(channel, _operation.Token));
+            CancellationToken token = _operation.Token;
+            await Task.Run(() => body(token));
             _report($"{title}: done");
         }
-        catch (Exception ex) when (ex is UdsNegativeResponseException or TimeoutException or IsoTpException or FormatException or ArgumentException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
+        catch (Exception ex) when (ex is UdsNegativeResponseException or TimeoutException or UdsTransportException or FormatException or ArgumentException or InvalidOperationException or InvalidDataException or IOException or UnauthorizedAccessException or OperationCanceledException)
         {
             Result(title, ex.Message);
             Log("!", ex.Message, true);
@@ -740,6 +854,149 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
             KeepAlive = false;
             Log("!", "Tester present stopped: " + ex.Message, true);
         }
+    }
+
+    private async Task SendTesterPresentAsync(DoIpConnection connection)
+    {
+        try
+        {
+            using DoIpChannel transport = connection.OpenChannel(DoIp.ParseAddress(DoIpTargetText, "target address"));
+            await transport.SendAsync(new byte[] { 0x3E, 0x80 });
+        }
+        catch (Exception ex) when (ex is FormatException or UdsTransportException or OperationCanceledException)
+        {
+            KeepAlive = false;
+            Log("!", "Tester present stopped: " + ex.Message, true);
+        }
+    }
+
+    // ---- DoIP ---------------------------------------------------------------------------------
+
+    [RelayCommand(CanExecute = nameof(CanDiscover))]
+    private Task DiscoverDoIp() => RunCore("DoIP discovery", async ct =>
+    {
+        var found = new List<DoIpEntity>(await DoIpDiscovery.DiscoverAsync(new DoIpDiscoveryOptions(), ct));
+        if (_demoGateway?.Gateway.UdpEndPoint is { Port: not DoIp.Port } demo)
+        {
+            // The demo gateway had to take another port: ask it there too.
+            found.AddRange(await DoIpDiscovery.DiscoverAsync(new DoIpDiscoveryOptions { Address = demo.Address, Port = demo.Port, Listen = TimeSpan.FromMilliseconds(500) }, ct));
+        }
+
+        if (found.Count == 0) Result("DoIP entities", "none answered (UDP 13400, every network and this PC)");
+        foreach (DoIpEntity e in found)
+        {
+            Result(e.EndPoint.ToString(), $"{DoIp.Address(e.LogicalAddress)}, VIN {e.Vin}, EID {e.EidText}");
+            try
+            {
+                DoIpEntityStatus status = await DoIpDiscovery.GetEntityStatusAsync(e.EndPoint, TimeSpan.FromMilliseconds(500), ct);
+                Result("  status", status.ToString());
+            }
+            catch (Exception ex) when (ex is TimeoutException or DoIpException or SocketException)
+            {
+                Result("  status", ex.Message);
+            }
+        }
+
+        _pendingUi.Enqueue(() =>
+        {
+            DoIpEntities.Clear();
+            foreach (DoIpEntity e in found) DoIpEntities.Add(new DoIpEntityRow(e));
+            HasDoIpEntities = DoIpEntities.Count > 0;
+            if (DoIpEntities.Count == 1) SelectedDoIpEntity = DoIpEntities[0];
+        });
+    });
+
+    [RelayCommand(CanExecute = nameof(CanConnectDoIp))]
+    private Task ConnectDoIp() => RunCore("DoIP connect", async ct =>
+    {
+        (string host, int port) = DoIp.ParseHost(DoIpHostText);
+        var options = new DoIpConnectionOptions
+        {
+            Host = host,
+            Port = port,
+            TesterAddress = DoIp.ParseAddress(DoIpTesterText, "tester address"),
+            ActivationType = ParseByte(SelectedActivationType[..2], "activation type", hex: true),
+        };
+        Log("→", $"DoIP connect to {host}:{port}, routing activation for tester {DoIp.Address(options.TesterAddress)}", false);
+        DoIpConnection connection = await DoIpConnection.ConnectAsync(options, ct);
+        connection.Traffic += OnDoIpTraffic;
+        connection.Closed += (_, why) => _pendingUi.Enqueue(() => OnDoIpClosed(connection, why));
+        string status = $"Connected to {host}:{port}: entity {DoIp.Address(connection.Activation.EntityAddress)}, tester {DoIp.Address(options.TesterAddress)}.";
+        Log("←", "DoIP routing " + connection.Activation, false);
+        Result("Routing", connection.Activation.ToString());
+        _pendingUi.Enqueue(() =>
+        {
+            _doIp = connection;
+            IsDoIpConnected = connection.IsOpen;
+            DoIpStatus = status;
+        });
+    });
+
+    [RelayCommand(CanExecute = nameof(CanDisconnectDoIp))]
+    private async Task DisconnectDoIp()
+    {
+        DoIpConnection? connection = _doIp;
+        _doIp = null;
+        IsDoIpConnected = false;
+        DoIpStatus = "Not connected.";
+        if (connection is null) return;
+        await connection.DisposeAsync();
+        Log("·", "DoIP connection closed", false);
+    }
+
+    [RelayCommand]
+    private async Task ToggleDemoGateway()
+    {
+        if (_demoGateway is { } running)
+        {
+            _demoGateway = null;
+            IsDemoGatewayRunning = false;
+            await running.DisposeAsync();
+            Log("·", "Demo DoIP gateway stopped", false);
+            _report("Demo DoIP gateway stopped");
+            return;
+        }
+
+        try
+        {
+            DemoDoIpGateway gateway = DemoDoIpGateway.StartOnFreePort(IPAddress.Loopback);
+            gateway.Gateway.Log += (_, text) => Log("·", "Demo gateway: " + text, false);
+            _demoGateway = gateway;
+            IsDemoGatewayRunning = true;
+            int port = gateway.Gateway.TcpEndPoint.Port;
+            UseDoIp = true;
+            if (!IsDoIpConnected)
+            {
+                DoIpHostText = port == DoIp.Port ? "127.0.0.1" : $"127.0.0.1:{port}";
+                DoIpTargetText = DemoDoIpGateway.EngineAddress.ToString("X4", CultureInfo.InvariantCulture);
+            }
+
+            string text = $"Demo DoIP gateway on 127.0.0.1:{port}: gateway 0x1000, engine ECU 0x1001, body controller 0x1002";
+            Log("·", text, false);
+            _report(text);
+        }
+        catch (SocketException ex)
+        {
+            Log("!", "Demo DoIP gateway: " + ex.Message, true);
+            _report("Demo DoIP gateway: " + ex.Message);
+        }
+    }
+
+    private void OnDoIpTraffic(object? sender, DoIpTraffic traffic)
+    {
+        // Requests and answers show as UDS lines; the rest of DoIP shows here.
+        if (traffic.Message.PayloadType is DoIp.DiagnosticMessage or DoIp.DiagnosticAck) return;
+        Log(traffic.Sent ? "→" : "←", "DoIP " + traffic.Message, traffic.Message.PayloadType is DoIp.GenericNack or DoIp.DiagnosticNack);
+    }
+
+    private void OnDoIpClosed(DoIpConnection connection, string why)
+    {
+        if (!ReferenceEquals(connection, _doIp)) return;
+        _doIp = null;
+        IsDoIpConnected = false;
+        DoIpStatus = why;
+        Log("!", why, true);
+        _ = connection.DisposeAsync().AsTask();
     }
 
     private void Reattach(IBusChannel? channel)

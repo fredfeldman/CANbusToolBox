@@ -86,14 +86,14 @@ public sealed record IsoTpOptions
 }
 
 /// <summary>An ISO-TP transfer that did not complete.</summary>
-public sealed class IsoTpException(string message) : Exception(message);
+public sealed class IsoTpException(string message) : UdsTransportException(message);
 
 /// <summary>
 /// One ISO-TP connection: splits messages up to 4 GB into frames and puts received frames back
 /// together, with flow control, block size and separation time. Feed it every frame through
 /// <see cref="OnFrame"/>; it reacts to frames on <see cref="IsoTpOptions.RxId"/> only.
 /// </summary>
-public sealed class IsoTpChannel : IFrameSink, IDisposable
+public sealed class IsoTpChannel : IFrameSink, IUdsTransport, IDisposable
 {
     private const byte FlowContinue = 0;
     private const byte FlowWait = 1;

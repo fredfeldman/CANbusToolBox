@@ -840,8 +840,48 @@
                         </Grid.Resources>
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="4">
-                                <GroupBox Header="UDS over ISO-TP" Padding="4">
+                                <GroupBox Header="UDS" Padding="4">
                                     <StackPanel>
+                                        <WrapPanel>
+                                            <TextBlock Style="{StaticResource Label}" Text="Transport" />
+                                            <RadioButton Margin="6,2" VerticalAlignment="Center" Content="ISO-TP on the bus" IsChecked="{Binding UseDoIp, Converter={StaticResource Not}}" AutomationProperties.Name="UDS over ISO-TP on CAN" />
+                                            <RadioButton Margin="6,2" VerticalAlignment="Center" Content="DoIP (Ethernet)" IsChecked="{Binding UseDoIp}"
+                                                         AutomationProperties.Name="UDS over DoIP" ToolTip="Diagnostics over IP (ISO 13400): UDS to an ECU behind a DoIP gateway, over TCP" />
+                                        </WrapPanel>
+                                        <StackPanel Visibility="{Binding UseDoIp, Converter={StaticResource BoolToVisibility}}">
+                                            <WrapPanel>
+                                                <TextBlock Style="{StaticResource Label}" Text="Entity" />
+                                                <TextBox Width="150" Text="{Binding DoIpHostText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="DoIP entity address"
+                                                         ToolTip="IP address or host name, with :port when it is not 13400" />
+                                                <TextBlock Style="{StaticResource Label}" Text="Tester" />
+                                                <TextBox Width="46" Text="{Binding DoIpTesterText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="DoIP tester address"
+                                                         ToolTip="Our logical address, hex: 0E00 to 0FFF" />
+                                                <TextBlock Style="{StaticResource Label}" Text="Target" />
+                                                <TextBox Width="46" Text="{Binding DoIpTargetText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="DoIP target address"
+                                                         ToolTip="The ECU's logical address, hex; the demo has 1000 (gateway), 1001 (engine) and 1002 (body)" />
+                                            </WrapPanel>
+                                            <WrapPanel>
+                                                <TextBlock Style="{StaticResource Label}" Text="Activation" />
+                                                <ComboBox Width="130" ItemsSource="{Binding ActivationTypes}" SelectedItem="{Binding SelectedActivationType}" AutomationProperties.Name="Routing activation type" />
+                                                <Button Content="Discover" Command="{Binding DiscoverDoIpCommand}" ToolTip="Vehicle identification request on UDP 13400: every network's broadcast and this PC" />
+                                                <Button Content="Connect" Command="{Binding ConnectDoIpCommand}" AutomationProperties.Name="Connect DoIP" />
+                                                <Button Content="Disconnect" Command="{Binding DisconnectDoIpCommand}" AutomationProperties.Name="Disconnect DoIP" />
+                                                <Button Content="{Binding DemoGatewayButtonText}" Command="{Binding ToggleDemoGatewayCommand}"
+                                                        ToolTip="A DoIP gateway on this PC (127.0.0.1) with the demo ECU behind it on its own virtual CAN bus" />
+                                            </WrapPanel>
+                                            <TextBlock Margin="4,2" TextWrapping="Wrap" Foreground="Gray" Text="{Binding DoIpStatus}" />
+                                            <DataGrid ItemsSource="{Binding DoIpEntities}" SelectedItem="{Binding SelectedDoIpEntity}" AutoGenerateColumns="False" IsReadOnly="True"
+                                                      HeadersVisibility="Column" MaxHeight="110" Margin="2" SelectionMode="Single" AutomationProperties.Name="DoIP entities found"
+                                                      Visibility="{Binding HasDoIpEntities, Converter={StaticResource BoolToVisibility}}">
+                                                <DataGrid.Columns>
+                                                    <DataGridTextColumn Header="Address" Binding="{Binding Address}" />
+                                                    <DataGridTextColumn Header="Logical" Binding="{Binding LogicalAddress}" />
+                                                    <DataGridTextColumn Header="VIN" Binding="{Binding Vin}" />
+                                                    <DataGridTextColumn Header="EID" Binding="{Binding Eid}" Width="*" />
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+                                        </StackPanel>
+                                        <StackPanel Visibility="{Binding UsesIsoTp, Converter={StaticResource BoolToVisibility}}">
                                         <WrapPanel>
                                             <TextBlock Style="{StaticResource Label}" Text="Request ID" />
                                             <TextBox Width="80" Text="{Binding RequestIdText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Request CAN ID" />
@@ -868,6 +908,7 @@
                                             <TextBlock Style="{StaticResource Label}" Text="STmin" ToolTip="Separation time asked for, ms (0–127)" />
                                             <TextBox Width="36" Text="{Binding SeparationTimeText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="STmin" />
                                         </WrapPanel>
+                                        </StackPanel>
                                         <Separator Margin="0,4" />
                                         <WrapPanel>
                                             <ComboBox Width="120" ItemsSource="{Binding Sessions}" SelectedItem="{Binding SelectedSession}" AutomationProperties.Name="Session" />

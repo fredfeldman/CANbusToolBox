@@ -213,6 +213,15 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Limits: the data-phase bitrate of CAN FD is not detected, nor are unusual sample points; the virtual bus does not model TEC or bus-off; error positions come only from adapters that report them (gs_usb, cannelloni, PCAN); BLF error objects are written with the payload only (no ECC fields for Vector tools); health load for a log assumes the bitrate given.
 - 524 tests (29 new in `Phase12Tests.cs`). Checked from the command line on the demo bus (detect finds 500k; at 250k and 125k only errors; health live at 250k shows stuff/form errors and REC to 255) and in the app: Detect on the demo device found 500 kbit/s, and connecting at 250k filled the tab (1,893 error frames, 99.4 % stuff errors in the arbitration field, REC chart past the passive line, error-passive 1×). Settings files untouched. Not checked: real adapters' error reports.
 
+## Phase 13 — DoIP (2026-12-11)
+
+- **F14, Diagnostics over IP (ISO 13400-2).** `UdsClient` now takes an `IUdsTransport` (`IsoTpChannel` or `DoIpChannel`), and `IsoTpException` and the new `DoIpException` share `UdsTransportException`, so UDS, flashing, scripts and the app work the same over either. `DoIpMessage` reads and writes the generic header (pattern check, payload length limit with the payload skipped) and names every payload type and code. `DoIpConnection` connects over TCP, activates routing, answers alive checks, waits for each diagnostic message's acknowledge (a negative one is an error with its reason) and hands answers to the `DoIpChannel` of their source address. `DoIpDiscovery` sends vehicle identification requests (plain, by VIN, by EID) to every IPv4 network's broadcast address and this PC, and asks entity status and power mode. `DoIpGateway` is a DoIP entity in front of a CAN channel: vehicle identification, entity status and power mode over UDP; routing activation over TCP by the standard's rules (tester addresses only, activation types 00/01, one connection per tester, alive checks when the address is taken or the connections are full, 2 s initial and 5 min general inactivity); diagnostic messages acknowledged and passed over ISO-TP to the route of their target address, answers sent back; its own address answers TesterPresent, sessions and a few DIDs. `DemoDoIpGateway` puts the demo ECU behind it (1000 gateway, 1001 engine, 1002 body with extended addressing).
+- **App.** The Diagnostics tab's UDS group chooses ISO-TP on the bus or DoIP: entity, tester and target addresses, activation type, Discover (with a list of entities), Connect/Disconnect, Start demo gateway. UDS and flashing need only the chosen transport; Tester present works over DoIP; DoIP messages other than requests and answers show in the log.
+- **CLI.** `doip-discover`, `doip HOST [REQUEST …]` and `doip-gateway` (the demo, or a real bus with `--device` and `--route`).
+- **Scripts.** `OpenDoIpAsync(host, target)` and `ConnectDoIpAsync(host)`; they need no bus, so `cantoolbox test` runs DoIP sequences without `--device`.
+- Limits: no TLS (port 3496) and no authentication (activation type E0, routing activation code 0x11 confirmation); no functional addressing (0xE400); the gateway sends no vehicle announcements on start and routes with ISO-TP normal addressing only from the CLI; discovery is IPv4 only.
+- 552 tests (28 new in `Phase13Tests.cs`: framing, records, the demo gateway with UDS, flashing, refusals, alive checks and a closing gateway, raw-socket protocol refusals, the CLI commands, a DoIP test sequence without a bus, and the Diagnostics view model over the demo gateway). Not checked: the app by hand (screen control was not granted) and a real vehicle or DoIP gateway.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -239,14 +248,14 @@ High value, large effort:
 |---|---|---|---|
 | F12 | ARXML, KCD and SYM import | Many OEM projects ship ARXML only; PCAN users have SYM | L |
 | F13 | XCP on CAN (and CCP) with A2L: DAQ measurement and calibration | The core of CANape, same users as flashing | XL |
-| F14 | DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
+| F14 | ✓ (Phase 13) DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
 | F15 | ODX/PDX, or a simpler DID/DTC text database | DIDs and DTCs by name instead of raw bytes | L |
 | F16 | More adapters: Intrepid (icsneo), Ixxat (VCI), ZLG | Broader hardware | M each |
 | F17 | ✓ (Phase 9) Compare two logs: IDs and bits that differ | Key reverse-engineering workflow | M |
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 12: F12 and F14 are the biggest professional gaps and F13 the biggest single item.
+Suggested order after Phase 13: F12 is the biggest professional gap left and F13 the biggest single item.
 
 ## Notes on adapters
 

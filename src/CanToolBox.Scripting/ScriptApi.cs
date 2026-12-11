@@ -146,6 +146,34 @@ public class ScriptApi
         return uds;
     }
 
+    /// <summary>
+    /// A UDS client over DoIP (ISO 13400), no bus needed: <c>var uds = await OpenDoIpAsync("192.168.0.10", 0x1001);</c>
+    /// connects, activates routing for <paramref name="tester"/> and talks to the ECU at <paramref name="target"/>.
+    /// Write "host:port" when the port is not 13400. The connection lasts until the script ends.
+    /// </summary>
+    public async Task<UdsClient> OpenDoIpAsync(string host, ushort target, ushort tester = DoIp.DefaultTesterAddress, byte activationType = 0, bool log = false)
+    {
+        DoIpConnection connection = await ConnectDoIpAsync(host, tester, activationType).ConfigureAwait(false);
+        var uds = new UdsClient(connection.OpenChannel(target));
+        if (log) uds.Exchanged += (_, e) => _runner.Write(ScriptOutputKind.Info, DescribeExchange(e));
+        return uds;
+    }
+
+    /// <summary>
+    /// A DoIP connection with routing activated, for several ECUs: <c>var doip = await ConnectDoIpAsync("127.0.0.1");</c>
+    /// then <c>doip.OpenUds(0x1001)</c>, <c>doip.OpenUds(0x1002)</c>. It lasts until the script ends.
+    /// </summary>
+    public async Task<DoIpConnection> ConnectDoIpAsync(string host, ushort tester = DoIp.DefaultTesterAddress, byte activationType = 0)
+    {
+        (string name, int port) = DoIp.ParseHost(host);
+        DoIpConnection connection = await DoIpConnection.ConnectAsync(new DoIpConnectionOptions { Host = name, Port = port, TesterAddress = tester, ActivationType = activationType }, Stopping).ConfigureAwait(false);
+        connection.Closed += (_, why) =>
+        {
+            if (_runner.IsRunning) _runner.Write(ScriptOutputKind.Error, "DoIP: " + why);
+        };
+        return _runner.Own(connection);
+    }
+
     /// <summary>An OBD-II client asking 7DF and listening on 7E8–7EF: <c>await OpenObd().ReadVinAsync()</c>.</summary>
     public ObdClient OpenObd() => _runner.Attach(new ObdClient(_runner.SendForClientAsync));
 

@@ -371,6 +371,24 @@ public sealed partial class ScriptRunner : IFrameSink, IDisposable
         throw new InvalidOperationException("The script has ended; it cannot open a connection any more.");
     }
 
+    /// <summary>Something the script opened that takes no frames (a DoIP connection): disposed when the script ends.</summary>
+    /// <remarks>Throws, after disposing <paramref name="owned"/>, when the script has already ended.</remarks>
+    internal T Own<T>(T owned)
+        where T : IDisposable
+    {
+        lock (_owned)
+        {
+            if (!_clientsClosed && IsRunning)
+            {
+                _owned.Add(owned);
+                return owned;
+            }
+        }
+
+        owned.Dispose();
+        throw new InvalidOperationException("The script has ended; it cannot open a connection any more.");
+    }
+
     /// <summary>
     /// Sends for protocol clients, finishing once the adapter took the frame. These go ahead of frames queued
     /// with Send(), so ISO-TP flow control and UDS requests are not held up behind bulk traffic.

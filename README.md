@@ -204,6 +204,10 @@ cantoolbox test samples\demo-tests.csx --device virtual:demo --dbc samples\demo.
 cantoolbox detect-bitrate --device pcan:usb1
 cantoolbox health trace.blf --bitrate 250k --errors 20 --csv health.csv
 cantoolbox health --device virtual:demo --duration 1m --fail-on-errors
+cantoolbox doip-discover
+cantoolbox doip 192.168.0.10 --target 1001 "10 03" "22 F1 90" "19 02 FF"
+cantoolbox doip-gateway --verbose
+cantoolbox doip-gateway --device pcan:usb1 --bitrate 500k --route 1001=7E0:7E8 --address 0.0.0.0
 ```
 
 | Command | What it does |
@@ -217,6 +221,9 @@ cantoolbox health --device virtual:demo --duration 1m --fail-on-errors
 | `test SCRIPT` | Runs a test sequence; `--junit` and `--html` write reports, `--timeout` (default 10 min) limits the run |
 | `detect-bitrate` | Finds the bus's bitrate by listening (listen-only) at each standard rate; `--rates 500k,250k` tries only those, `--listen` sets the time per rate, `--all` tries every rate. Exit code 1 when no rate fits |
 | `health [LOG]` | Bus health of a log, or of a live bus with `--device` until `--duration` or Ctrl+C: error frames by type and position, load, error counters and states. `--errors N` lists the last N error frames, `--csv` writes the one-second history, `--fail-on-errors` exits with 1 after any error frame, error-passive or bus-off |
+| `doip-discover` | Vehicle identification over UDP 13400: every network's broadcast and this PC, or `--address` only; `--vin` asks for one VIN. Prints each entity's logical address, VIN, EID, status and power mode. Exit code 1 when none answers |
+| `doip HOST [REQUEST …]` | Connects to a DoIP entity (`host` or `host:port`), activates routing (`--tester`, default 0E80; `--activation`) and sends each request (hex) to `--target` (default: the entity itself), printing the answers. Exit code 1 after a negative answer or a timeout, 3 when the connection or routing is refused |
+| `doip-gateway` | Runs a DoIP gateway until `--duration` or Ctrl+C: the demo ECU behind it, or a real bus with `--device` and one `--route LOGICAL=REQ:RESP` per ECU (normal addressing). Listens on 127.0.0.1:13400 unless `--address` and `--port` say otherwise |
 
 `--device` takes `adapter:id` from `devices` (`virtual:demo`, `slcan:COM5`, `pcan:…`), part of a device's name, a `socketcand://host/can0` or `cannelloni://host` URL, or a log file, which then plays as the bus (`--playback-speed 0` for as fast as possible). The bus options are `--bitrate` (500k by default, 19.2k on LIN), `--fd`, `--data-bitrate` and `--listen-only`. `run`, `test` and `record` load DBC and LDF files with `--dbc`, given once per file; `run` and `test` record the bus with `--log FILE`. `cantoolbox COMMAND --help` lists every option.
 
@@ -231,6 +238,12 @@ The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to t
 - **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1.
 
 Every request and response is in the log at the bottom right, with negative responses spelled out.
+
+### UDS over DoIP
+
+**Transport: DoIP (Ethernet)** sends the UDS requests and the flashing over Diagnostics over IP (ISO 13400) instead of ISO-TP on the bus, as most cars since about 2018 are flashed. Type the entity's address (`192.168.0.10`, or `host:port` when the port is not 13400), our tester address (0E80 by default) and the ECU's logical address, then **Connect**: the app opens TCP, activates routing and answers the entity's alive checks. **Discover** asks every network and this PC for vehicle identification and lists the entities that answer; pick one to use its address. OBD-II and J1939 stay on the bus.
+
+**Start demo gateway** runs a DoIP gateway on this PC (127.0.0.1) with the demo ECU behind it on its own virtual CAN bus: 1000 is the gateway itself (TesterPresent, sessions and DIDs F186, F190, F197), 1001 the engine ECU and 1002 the body controller. No bus connection is needed. Scripts reach DoIP with `await OpenDoIpAsync("192.168.0.10", 0x1001)`, or `await ConnectDoIpAsync(host)` and `OpenUds(address)` for several ECUs on one connection.
 
 **Flash (UDS download)** writes a firmware file into an ECU. It reads Intel HEX (`.hex`), Motorola S-records (`.s19`, `.s28`, `.s37`, `.srec`, `.mot`) and binaries (`.bin`, placed at the address you give). The sequence:
 1. Extended session, then the programming session.
@@ -297,7 +310,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | Project | What it holds |
 |---|---|
 | `src/CanToolBox.Core` | Frame model, adapter interface, dispatcher, trace buffer, filters, per-ID statistics, bit activity and log comparison, bus load, error frame decoding, bus health history, bitrate detection, replay timing, periodic transmit and sequences, hardware clock mapping, bit timing, candump text, LIN protected IDs and checksums |
-| `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator, the demo ECU's and CANopen node's bus node, the LIN demo |
+| `src/CanToolBox.Adapters.Virtual` | In-process virtual buses, the demo traffic generator, the demo ECU's and CANopen node's bus node, the LIN demo, the demo DoIP gateway |
 | `src/CanToolBox.Adapters.Slcan` | SLCAN / Lawicel serial adapters (CANable, USBtin, …) |
 | `src/CanToolBox.Adapters.GsUsb` | candleLight / gs_usb over WinUSB |
 | `src/CanToolBox.Adapters.Pcan` | PEAK PCAN-Basic |
@@ -306,11 +319,11 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Adapters.Network` | socketcand and cannelloni bridges to Linux SocketCAN |
 | `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
 | `src/CanToolBox.Dbc` | DBC and LDF parsers, DBC writer and edits, signal decoding and encoding, signal history for plots |
-| `src/CanToolBox.Diagnostics` | ISO-TP, UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
+| `src/CanToolBox.Diagnostics` | ISO-TP, DoIP (client, discovery and gateway), UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API with test blocks and checks, JUnit and HTML test reports, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
-| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate and health |
+| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate, health, doip-discover, doip and doip-gateway |
 | `tests/CanToolBox.Tests` | xUnit tests |
 | `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
 
