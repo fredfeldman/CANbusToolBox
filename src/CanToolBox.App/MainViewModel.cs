@@ -585,7 +585,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
         try
         {
-            DbcDatabase db = await Task.Run(() => Path.GetExtension(path).Equals(".ldf", StringComparison.OrdinalIgnoreCase) ? LdfParser.Load(path) : DbcParser.Load(path));
+            DbcDatabase db = await Task.Run(() => DatabaseFile.Load(path));
             // In the map before the set raises its change, so the DBC tab lists the file.
             _dbcByPath.TryGetValue(path, out DbcDatabase? old);
             _dbcByPath[path] = db;
@@ -599,7 +599,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
 
             StatusText = $"Loaded {Path.GetFileName(path)}: {db.Messages.Count} messages"
-                + (db.Warnings.Count > 0 ? $"; {db.Warnings.Count} lines skipped, first: {db.Warnings[0]}" : string.Empty);
+                + (db.Format is DatabaseFormat.Arxml or DatabaseFormat.Kcd or DatabaseFormat.Sym ? " (decoding only; to edit it in the DBC tab, convert it: cantoolbox convert FILE new.dbc)" : string.Empty)
+                + (db.Warnings.Count > 0 ? $"; {db.Warnings.Count} warnings, first: {db.Warnings[0]}" : string.Empty);
         }
         catch (Exception ex)
         {

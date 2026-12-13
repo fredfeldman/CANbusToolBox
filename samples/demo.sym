@@ -1,0 +1,76 @@
+FormatVersion=6.0 // Do not edit this line!
+Title="CANbus Tool Box demo"
+
+// The demo.dbc messages as a PCAN symbol file, for trying the SYM import.
+
+{ENUMS}
+Enum=Gear(0="Park", 1="Reverse", 2="Neutral", 3="Drive")
+Enum=State(0="Off", 1="Running", 2="Fault")
+Enum=Page(0="Battery", 1="Ambient",
+          2="Odometer")
+
+{SIGNALS}
+Sig=Counter unsigned 8
+
+{SEND}
+
+[EngineData]
+ID=0C0h // Engine values, every 10 ms.
+Len=8
+CycleTime=10
+Var=EngineSpeed unsigned 0,16 /u:rpm /f:0.25 /max:16383.75
+Var=CoolantTemp unsigned 16,8 /u:degC /o:-40 /min:-40 /max:215 /d:90
+Var=Throttle unsigned 24,8 /u:% /max:100
+Var=AliveCounter unsigned 48,4
+Var=Checksum unsigned 56,8 // Sum of bytes 0-6, inverted.
+
+[VehicleSpeed]
+ID=1A0h
+Len=6
+CycleTime=20
+Var=Speed unsigned 0,16 /u:km/h /f:0.01
+Var=Gear unsigned 16,8 /e:Gear
+Sig=Counter 40
+
+[Status]
+ID=3E8h
+Len=4
+CycleTime=500
+Var=State unsigned 0,8 /e:State
+Sig=Counter 8
+// Motorola: the start is the most significant bit, counting from bit 7 of byte 0.
+Var=Uptime unsigned 16,16 -m /u:s
+
+[MultiplexedInfo]
+ID=310h // Byte 0 picks the page; each page carries a different value.
+Len=8
+CycleTime=100
+Mux=Page 0,8 0
+Var=BatteryVoltage unsigned 8,16 /u:V /f:0.01
+
+[MultiplexedInfo]
+Len=8
+Mux=Page 0,8 1
+Var=AmbientTemp unsigned 8,8 /u:degC /o:-40
+
+[MultiplexedInfo]
+Len=8
+Mux=Page 0,8 2
+Var=Odometer unsigned 8,24 /u:km
+
+[CCVS]
+ID=18FEF1FEh
+Type=Extended
+Len=8
+CycleTime=100
+Var=WheelBasedVehicleSpeed unsigned 8,16 /u:km/h /f:0.00390625
+
+[FdSensors]
+ID=200h
+Type=FDStandard
+Len=64
+CycleTime=50
+Var=Sensor0 signed 0,16 /u:V /f:0.001
+Var=Sensor1 signed 16,16 /u:V /f:0.001
+Var=Sensor31 signed 496,16 /u:V /f:0.001
+Var=FdCounter unsigned 504,8

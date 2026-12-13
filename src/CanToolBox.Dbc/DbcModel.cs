@@ -444,6 +444,9 @@ public sealed class DbcDatabase : DbcObject
 
     public string? FileName { get; }
 
+    /// <summary>The kind of file this was read from. Only DBC files are edited and saved as they are; the others are converted.</summary>
+    public DatabaseFormat Format { get; internal set; } = DatabaseFormat.Dbc;
+
     public string Version { get; internal set; } = string.Empty;
 
     public IReadOnlyList<DbcNode> Nodes { get; internal set; } = [];

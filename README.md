@@ -85,9 +85,9 @@ Type into the Filter box; it applies to Trace and Per ID (the recording gets eve
 
 Terms of the same kind are alternatives; different kinds must all match. `fd classic 100-1FF !123 rx` shows received Classic and FD frames with IDs 100–1FF except 123.
 
-## DBC and LDF files
+## Signal databases: DBC, LDF, ARXML, KCD and SYM
 
-**DBC…** loads a DBC file, or an LDF (LIN description file); load several and a frame is looked up in each in turn. The files are reloaded at the next start, and loading the same file again picks up your edits. **✕** unloads them all. `samples/demo.dbc` (also copied next to the app) describes the demo device's traffic.
+**DBC…** loads a DBC file, an LDF (LIN description file), an AUTOSAR system description (ARXML), a Kayak definition (KCD) or a PCAN symbol file (SYM); load several and a frame is looked up in each in turn. The files are reloaded at the next start, and loading the same file again picks up your edits. **✕** unloads them all. `samples/demo.dbc` (also copied next to the app) describes the demo device's traffic.
 
 - **Trace** and **Per ID** show the message name and the decoded signals.
 - **Signals** lists every signal seen, with its value, raw value, value-table text and when it last changed. Tick **Plot** to draw it.
@@ -96,6 +96,14 @@ Terms of the same kind are alternatives; different kinds must all match. `fd cla
 - In the transmit list, pick a message and press **Add from DBC**, then type physical values (or value-table texts such as `Drive`) in the signal editor beside the list. The frame is encoded for you, and a cyclic row picks up the change on its next send.
 
 Supported: Intel and Motorola signals, signed and float signals, value tables, comments and attributes, simple and extended multiplexing, CAN FD messages, and J1939 messages, which are matched by PGN whatever the priority and source address.
+
+ARXML, KCD and SYM files decode like DBC files but are not edited in the DBC tab; `cantoolbox convert system.arxml system.dbc` writes one as a DBC file to edit, keeping cycle times, CAN FD and start values as DBC attributes. A `.xml` file is recognised by its content. `samples/demo.arxml`, `samples/demo.kcd` and `samples/demo.sym` describe the same messages as `demo.dbc`.
+
+- **ARXML** (AUTOSAR 4): every CAN cluster's frames, with their I-PDUs (plain, network management, multiplexed and secured) and I-signals. Scaling, value texts and units come from the compu methods: identical, linear, text table and the mixes of these. Signedness and floats come from the base types. Initial values, cycle times, descriptions, and the sending and receiving ECUs are kept. Not read: container PDUs, end-to-end protection, AUTOSAR 3 files, and LIN, FlexRay and Ethernet clusters. Only one file is read, so a reference to another file is reported.
+- **KCD**: nodes, every bus's messages, notes, label sets and label groups, signed and float values, multiplexing and intervals.
+- **SYM** (format 5 and 6): enums, shared signals, variables, multiplexed symbols (one section per multiplexor value), ID ranges, CAN FD types, lengths, cycle times, `/d:` start values and comments.
+
+Big-endian bit positions are read as cantools reads them: AUTOSAR gives the least significant bit, KCD and SYM the most significant bit counted from bit 7 of byte 0. Anything that cannot be read is skipped with a warning, and the status bar shows the first one.
 
 LDF files (LIN 1.3 to 2.2A) work the same way for LIN frames: their frames and diagnostic frames become messages shown as `LIN 20`, with each signal's scale, offset, unit and value names from its encoding type. A frame uses the classic checksum when the cluster is LIN 1.x or its publisher's `LIN_protocol` is 1.x. Schedule tables appear in the transmit list's toolbar: **Add schedule** adds a row per slot (the whole frame when the master publishes it, a header when a slave answers, and node-configuration commands such as AssignNAD or FreeFormat as master requests), with the slot time as the delay. Then **▶ Run sequence** with Repeat 0 makes the app the LIN master. `samples/ctb-demo.ldf` describes the **Virtual: LIN demo** device. Not read: signal groups, dynamic frames, and the payload of event-triggered frames.
 
@@ -197,6 +205,7 @@ cantoolbox devices
 cantoolbox record --device virtual:demo -o trace.blf --duration 10m --split-min 1
 cantoolbox record --device pcan:usb1 --bitrate 250k -o fault.mf4 --start err --pre 5 --stop err --post 2 --rearm
 cantoolbox convert trace.asc trace.blf
+cantoolbox convert system.arxml system.dbc
 cantoolbox export trace.mf4 signals.csv --dbc powertrain.dbc
 cantoolbox replay trace.blf --device slcan:COM5 --bitrate 500k --speed 2
 cantoolbox run blink.csx --device virtual:demo --dbc samples\demo.dbc
@@ -214,7 +223,7 @@ cantoolbox doip-gateway --device pcan:usb1 --bitrate 500k --route 1001=7E0:7E8 -
 |---|---|
 | `devices` | Lists each adapter's devices as `adapter:id`, the text `--device` takes |
 | `record` | Records until Ctrl+C, `--duration` or the stop trigger. Takes the Recording tab's settings: `--filter`, `--start`, `--stop`, `--pre`, `--post`, `--rearm`, `--split-mb`, `--split-min` |
-| `convert IN OUT` | Converts between BLF, MF4, ASC, TRC, CSV and candump, keeping times and the start time; `--filter` keeps some frames only |
+| `convert IN OUT` | Converts between BLF, MF4, ASC, TRC, CSV and candump, keeping times and the start time; `--filter` keeps some frames only. Also writes an ARXML, KCD or SYM file as a DBC file |
 | `export IN OUT` | Decodes a log's signals with `--dbc` files to CSV (a column per signal, or `--long` for a row per value) or MF4 |
 | `replay LOG` | Sends a log onto a bus with its timing; `--speed`, `--loop`, `--filter`, `--duration` |
 | `run SCRIPT` | Runs a script as the Scripts tab does, until it ends, Ctrl+C or `--timeout` |
@@ -318,14 +327,14 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
 | `src/CanToolBox.Adapters.Network` | socketcand and cannelloni bridges to Linux SocketCAN |
 | `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
-| `src/CanToolBox.Dbc` | DBC and LDF parsers, DBC writer and edits, signal decoding and encoding, signal history for plots |
+| `src/CanToolBox.Dbc` | DBC, LDF, ARXML, KCD and SYM readers, DBC writer and edits, signal decoding and encoding, signal history for plots |
 | `src/CanToolBox.Diagnostics` | ISO-TP, DoIP (client, discovery and gateway), UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API with test blocks and checks, JUnit and HTML test reports, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
 | `src/CanToolBox.App` | WPF user interface |
 | `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate, health, doip-discover, doip and doip-gateway |
 | `tests/CanToolBox.Tests` | xUnit tests |
-| `samples` | `demo.dbc` for the demo device, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
+| `samples` | `demo.dbc` for the demo device (`demo.arxml`, `demo.kcd` and `demo.sym` hold the same), `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
 
 ## Send box syntax
 

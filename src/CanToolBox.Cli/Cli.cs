@@ -24,7 +24,7 @@ internal sealed class CliContext(CliArgs args, TextWriter output, TextWriter err
 
     public bool AdaptersMade => _adapters is not null;
 
-    /// <summary>The DBC and LDF files given with --dbc.</summary>
+    /// <summary>The signal databases given with --dbc.</summary>
     public DbcSet LoadDbc()
     {
         var set = new DbcSet();
@@ -32,7 +32,7 @@ internal sealed class CliContext(CliArgs args, TextWriter output, TextWriter err
         {
             try
             {
-                set.Add(Path.GetExtension(path).Equals(".ldf", StringComparison.OrdinalIgnoreCase) ? LdfParser.Load(path) : DbcParser.Load(path));
+                set.Add(DatabaseFile.Load(path));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or InvalidDataException or OverflowException)
             {
@@ -60,7 +60,7 @@ internal static class Cli
     public const int Error = 3;
 
     private static readonly CliOption Help = new("help", null, "Show this help");
-    private static readonly CliOption Dbc = new("dbc", "FILE", "A DBC or LDF file to decode with; give it again for more", Repeatable: true);
+    private static readonly CliOption Dbc = new("dbc", "FILE", "A DBC, LDF, ARXML, KCD or SYM file to decode with; give it again for more", Repeatable: true);
 
     internal static IReadOnlyList<CliCommand> Commands { get; } =
     [
@@ -82,7 +82,7 @@ internal static class Cli
             ],
             BusCommands.RecordAsync,
             "cantoolbox record --device virtual:demo -o trace.blf --duration 10s"),
-        new("convert", "INPUT OUTPUT", "Convert a log to another format: asc → blf, mf4 → trc …",
+        new("convert", "INPUT OUTPUT", "Convert a log to another format (asc → blf, mf4 → trc …), or a signal database to DBC (arxml, kcd, sym → dbc)",
             [new("filter", "FILTER", "Only frames that pass")],
             FileCommands.ConvertAsync,
             "cantoolbox convert trace.asc trace.blf"),

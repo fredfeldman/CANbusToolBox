@@ -271,7 +271,7 @@ public sealed partial class DbcEditorViewModel : ObservableObject
             Files.Clear();
             foreach ((string p, DbcDatabase db) in _files())
             {
-                if (db.IsLin) continue;
+                if (!DatabaseFile.IsSavedAsIs(db)) continue; // LDF, ARXML, KCD, SYM: saving would write DBC text over them
                 Files.Add(new EditableDbc(p, db) { Unsaved = _unsaved.Contains(p) });
             }
 

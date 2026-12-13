@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Input;
 using CanToolBox.App.Scripts;
+using CanToolBox.Dbc;
 using CanToolBox.Logging;
 using Microsoft.Win32;
 
@@ -214,7 +215,7 @@ public partial class MainWindow : Window, IFileDialogs
         var dialog = new OpenFileDialog
         {
             Title = "Load a DBC or LDF file",
-            Filter = "CAN and LIN databases (*.dbc;*.ldf)|*.dbc;*.ldf|DBC files (*.dbc)|*.dbc|LIN description files (*.ldf)|*.ldf|All files (*.*)|*.*",
+            Filter = DatabaseFile.DialogFilter,
             CheckFileExists = true,
             InitialDirectory = System.IO.Directory.Exists(samples) ? samples : string.Empty,
         };

@@ -11,6 +11,7 @@ internal static class FileCommands
     public static Task<int> ConvertAsync(CliContext c)
     {
         (string input, string output) = InAndOut(c.Args);
+        if (IsDatabase(input) || Path.GetExtension(output).Equals(".dbc", StringComparison.OrdinalIgnoreCase)) return ConvertDatabase(c, input, output);
         BusCommands.FormatOf(input);
         BusCommands.CheckWritable(output);
         FrameFilter filter = BusCommands.Filter(c.Args.Get("filter"), "filter");
@@ -99,6 +100,34 @@ internal static class FileCommands
         {
             throw new CliException($"Cannot export {input}: {ex.Message}");
         }
+    }
+
+    private static bool IsDatabase(string path) =>
+        Path.GetExtension(path).ToLowerInvariant() is ".dbc" or ".ldf" or ".arxml" or ".kcd" or ".sym" or ".xml";
+
+    /// <summary>A signal database (ARXML, KCD, SYM or DBC) written as a DBC file.</summary>
+    private static Task<int> ConvertDatabase(CliContext c, string input, string output)
+    {
+        if (!Path.GetExtension(output).Equals(".dbc", StringComparison.OrdinalIgnoreCase)) throw new UsageException($"{output}: a signal database converts to .dbc.");
+        if (c.Args.Get("filter") is not null) throw new UsageException("--filter is for logs, not signal databases.");
+        string? dir = Path.GetDirectoryName(Path.GetFullPath(output));
+        if (dir is not null && !Directory.Exists(dir)) throw new CliException($"The folder {dir} does not exist.");
+        DbcDatabase db;
+        try
+        {
+            db = DatabaseFile.Load(input);
+            if (db.IsLin) throw new CliException($"{input} is a LIN description file; LIN frames cannot be written as a DBC file.");
+            DbcWriter.Save(db, output);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or InvalidDataException or OverflowException)
+        {
+            throw new CliException($"Cannot convert {input}: {ex.Message}");
+        }
+
+        foreach (string warning in db.Warnings) c.Error.WriteLine("Warning: " + warning);
+        c.Out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"Wrote {db.Messages.Count:N0} messages, {db.Messages.Sum(m => m.Signals.Count):N0} signals from {input} to {output}")
+            + (db.Warnings.Count > 0 ? string.Create(CultureInfo.InvariantCulture, $"; {db.Warnings.Count} warnings") : string.Empty) + ".");
+        return Task.FromResult(Cli.Ok);
     }
 
     private static (string Input, string Output) InAndOut(CliArgs args)

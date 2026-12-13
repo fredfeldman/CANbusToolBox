@@ -479,7 +479,7 @@ public static class LdfParser
 
         public DbcDatabase Build(string? fileName)
         {
-            var db = new DbcDatabase(fileName) { Version = ProtocolVersion };
+            var db = new DbcDatabase(fileName) { Version = ProtocolVersion, Format = DatabaseFormat.Ldf };
             db.MutableAttributes["ProtocolType"] = "LIN";
             if (ProtocolVersion.Length > 0) db.MutableAttributes["LIN_protocol_version"] = ProtocolVersion;
             if (LanguageVersion.Length > 0) db.MutableAttributes["LIN_language_version"] = LanguageVersion;

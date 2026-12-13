@@ -222,6 +222,15 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Limits: no TLS (port 3496) and no authentication (activation type E0, routing activation code 0x11 confirmation); no functional addressing (0xE400); the gateway sends no vehicle announcements on start and routes with ISO-TP normal addressing only from the CLI; discovery is IPv4 only.
 - 552 tests (28 new in `Phase13Tests.cs`: framing, records, the demo gateway with UDS, flashing, refusals, alive checks and a closing gateway, raw-socket protocol refusals, the CLI commands, a DoIP test sequence without a bus, and the Diagnostics view model over the demo gateway). Not checked: the app by hand (screen control was not granted) and a real vehicle or DoIP gateway.
 
+## Phase 14 — ARXML, KCD and SYM import (2026-12-11)
+
+- **F12, more signal database formats.** `DatabaseFile.Load` opens DBC, LDF, ARXML, KCD and SYM by extension, or by content for `.xml` and unknown extensions, and every one becomes a `DbcDatabase` with its `Format`. `ImportBuilder` gives imported messages and signals the DBC attributes a DBC file would carry (`VFrameFormat`, `CANFD_BRS`, `GenMsgCycleTime`, `GenSigStartValue`), so they decode the same and convert to DBC without losing them. Repeated multiplexed signals become one signal with value ranges, and duplicate names get the ID or the multiplexor value appended.
+- **ArxmlParser** (AUTOSAR 4): indexes every element by its short-name path. It reads each CAN cluster's frame triggerings (ID, addressing mode, CAN FD behaviour, frame ports giving the sending and receiving ECUs), the frames' PDU mappings, and the PDUs: I-signal, NM, multiplexed (a selector signal, static and dynamic parts) and secured (through the payload's PDU triggering). From each I-signal it takes the length, initial value, base type (2C signed, IEEE754 float) and compu method (identical, linear, text table and mixes, with the widest linear range), the unit and the system signal's description. AUTOSAR start positions are the least significant bit; big-endian ones are walked to the most significant bit. References outside the file are reported. AUTOSAR 3 is refused, and container PDUs are reported and skipped.
+- **KcdParser**: nodes, documents, every bus, messages (`auto` length), signals with values, label sets and groups, multiplexing, producers and consumers, intervals. **SymParser**: enums (also over several lines), shared signals, variables, `Sig=` references, multiplexed symbols across sections, ID ranges, the FD types, `BRS=`, `/d:` start values, comments. Big-endian positions follow cantools.
+- **App.** The open dialog lists all formats. Imported files decode in the trace, signals, plots and transmit list but stay out of the DBC tab, so saving can never write DBC text over them; the status bar says how to convert one. **CLI.** `convert` also writes an ARXML, KCD or SYM file as a DBC file, with the warnings; `--dbc` takes every format.
+- Samples: `demo.arxml`, `demo.kcd` and `demo.sym` describe demo.dbc's messages, including big-endian, multiplexed, extended and CAN FD ones.
+- 566 tests (14 new in `Phase14Tests.cs`). Each sample decodes 100 random payloads per message exactly like demo.dbc, and so does its DBC conversion. The other tests cover detection by extension and content, refused DTDs, warnings for what cannot be read, SYM ranges and repeated multiplexed signals, an ARXML secured PDU with a float, a big-endian signed signal with mixed scaling and text, and the CLI conversion. The CLI conversion was also run by hand. Not checked: the app by hand, and real OEM ARXML, KCD or SYM files.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -246,7 +255,7 @@ High value, large effort:
 
 | # | Feature | Why | Effort |
 |---|---|---|---|
-| F12 | ARXML, KCD and SYM import | Many OEM projects ship ARXML only; PCAN users have SYM | L |
+| F12 | ✓ (Phase 14) ARXML, KCD and SYM import | Many OEM projects ship ARXML only; PCAN users have SYM | L |
 | F13 | XCP on CAN (and CCP) with A2L: DAQ measurement and calibration | The core of CANape, same users as flashing | XL |
 | F14 | ✓ (Phase 13) DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
 | F15 | ODX/PDX, or a simpler DID/DTC text database | DIDs and DTCs by name instead of raw bytes | L |
@@ -255,7 +264,7 @@ High value, large effort:
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 13: F12 is the biggest professional gap left and F13 the biggest single item.
+Suggested order after Phase 14: F13 is the biggest item left; F10 and F11 are the quicker wins.
 
 ## Notes on adapters
 
