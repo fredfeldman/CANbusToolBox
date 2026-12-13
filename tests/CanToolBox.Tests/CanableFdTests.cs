@@ -81,8 +81,8 @@ public class CanableFdChannelTests
 public class SlcanDiscoveryTests
 {
     [Theory]
-    [InlineData(@"USB\VID_16D0&PID_117E\205F32874E31", 0x16D0, 0x117E)]
-    [InlineData(@"USB\VID_10C4&PID_EA60\IC-9700_12008824_A", 0x10C4, 0xEA60)]
+    [InlineData(@"USB\VID_16D0&PID_117E\0123456789AB", 0x16D0, 0x117E)]
+    [InlineData(@"USB\VID_10C4&PID_EA60\IC-9700_00000001_A", 0x10C4, 0xEA60)]
     [InlineData(@"FTDIBUS\VID_0403+PID_6001+A12345B\0000", 0x0403, 0x6001)]
     public void ReadsUsbIds(string pnpId, int vid, int pid)
     {
@@ -110,7 +110,7 @@ public class SlcanDiscoveryTests
             new("COM3", "USB Serial Device (COM3)", 0x03F0, 0x098D, @"USB\VID_03F0&PID_098D&MI_04\6&862FE20&0&0004"),
             new("COM4", "Standard Serial over Bluetooth link (COM4)", null, null, @"BTHENUM\{00001101}\7&1"),
             new("COM9", "Silicon Labs CP210x USB to UART Bridge (COM9)", 0x10C4, 0xEA60, @"USB\VID_10C4&PID_EA60\X"),
-            new("COM14", "USB Serial Device (COM14)", 0x16D0, 0x117E, @"USB\VID_16D0&PID_117E\205F32874E31"),
+            new("COM14", "USB Serial Device (COM14)", 0x16D0, 0x117E, @"USB\VID_16D0&PID_117E\0123456789AB"),
         ];
 
         IReadOnlyList<DeviceInfo> devices = SlcanAdapter.Describe(ports);
