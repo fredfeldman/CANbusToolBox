@@ -38,6 +38,7 @@
     <ProjectReference Include="..\..\src\CanToolBox.Adapters.Plin\CanToolBox.Adapters.Plin.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.App\CanToolBox.App.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Cli\CanToolBox.Cli.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Integration\CanToolBox.Integration.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>CanToolBox.Integration</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\CanToolBox.Core\CanToolBox.Core.csproj" />
+    <ProjectReference Include="..\CanToolBox.Dbc\CanToolBox.Dbc.csproj" />
+    <ProjectReference Include="..\CanToolBox.Logging\CanToolBox.Logging.csproj" />
+    <ProjectReference Include="..\CanToolBox.Scripting\CanToolBox.Scripting.csproj" />
+    <ProjectReference Include="..\CanToolBox.Diagnostics\CanToolBox.Diagnostics.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Virtual\CanToolBox.Adapters.Virtual.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Slcan\CanToolBox.Adapters.Slcan.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Pcan\CanToolBox.Adapters.Pcan.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Kvaser\CanToolBox.Adapters.Kvaser.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Vector\CanToolBox.Adapters.Vector.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Plin\CanToolBox.Adapters.Plin.csproj" />
+    <ProjectReference Include="..\CanToolBox.Adapters.Network\CanToolBox.Adapters.Network.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CanToolBox.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -237,6 +237,117 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - **F11, graphics panels.** A **Panels** tab of gauges (270° dial), numeric displays, bars and XY plots fed by the signal history. XY points pair each signal's newest value at every sample of either, over a chosen number of seconds (at most 4000 points). Ranges default to the DBC's, or to what the raw bits hold. The layout is saved to `panels.json` (set aside as `.bad` when it cannot be read).
 - **F13, XCP and CCP with A2L.** `A2l` reads ASAP2 files: a tokenizer (comments, quoted strings) and `/begin`/`/end` blocks, then MOD_COMMON byte order, COMPU_METHOD (IDENTICAL, LINEAR, RAT_FUNC, TAB_VERB with COMPU_VTAB), RECORD_LAYOUT FNC_VALUES, MEASUREMENT (ECU_ADDRESS, extension, ARRAY_SIZE/MATRIX_DIM, READ_WRITE, BYTE_ORDER), CHARACTERISTIC (VALUE, VAL_BLK, ASCII, CURVE/MAP with fixed or shared axes; others listed as unsupported), IF_DATA XCP (XCP_ON_CAN IDs and bitrate, EVENTs) and ASAP1B_CCP (TP_BLOB IDs and station, RASTERs). `XcpClient` and `CcpClient` share `CalibrationClientBase` (one command at a time, stale answers dropped, timeout, DAQ cycles assembled from ODTs). XCP: CONNECT (byte order and MAX_CTO/DTO from the ECU), SET_MTA + UPLOAD/DOWNLOAD, dynamic DAQ with absolute ODT numbers. CCP: CONNECT by station, SET_MTA + UPLOAD/DNLOAD, DAQ list 0. `CalibrationSession` reads and writes by name with conversions and limits (writes are read back) and measures by DAQ, falling back to polling when the ECU's DAQ cannot be used. `DemoXcpEcu` on the virtual demo bus answers both protocols over 256 bytes of simulated RAM, with a 10 ms and a 100 ms event; `samples/demo-xcp.a2l` describes it. **App:** an **XCP/CCP** tab (A2L, protocol, IDs, connect, read all, write per row, measure on an event or by polling, find). **CLI:** `cantoolbox xcp` (`--list`, `--read`, `--write`, `--measure`, `--event`, `--poll`, `--duration`, `--csv`, `--ccp`, `--cro`/`--dto`/`--station`). **Scripts:** `OpenXcpAsync(a2l, ccp)`.
 - 593 tests (27 new in `Phase15Tests.cs`): the J1939 catalog's names and layouts (no overlapping SPNs), DM1 text, decoding EEC1/TSC1/CCVS by PGN from any address, DBC precedence and conversion to DBC; panels (gauge values, ranges, XY pairing and window, the saved layout, a broken file); the demo A2L, a big-endian A2L with comments and an unsupported curve, DAQ packing, reading and writing every kind and DAQ over XCP and CCP, polling, timeouts and error codes, the CLI and a script against `virtual:demo`, and the XCP/CCP tab's view model over both protocols. The CLI was also run by hand. Not checked: the app's new tabs by hand, a real ECU or a real A2L (seed and key for XCP, block modes, static DAQ lists, word addressing, CAN FD XCP and timestamps are not done).
+## Phase 16 plan — Integration API and MCP server (planned 2026-12-13; step 1 done)
+
+**Goal.** Let other programs drive the tool box: test benches and CI (Python, LabVIEW, PowerShell, Jenkins), other CAN tools (python-can, SavvyCAN), and AI assistants (Claude Code, Claude Desktop) over the Model Context Protocol. One set of operations, three ways in:
+
+1. **HTTP + WebSocket API** (`/api/v1`): JSON requests for control, WebSocket streams for frames and signal values. Any language can use it, and OpenAPI describes it.
+2. **MCP server** (`/mcp` on the same server, plus `cantoolbox mcp` over stdio): the same operations as MCP tools and resources, worded for a language model, with small, readable results.
+3. **socketcand server**: exposes the app's open channels as socketcand buses, so python-can (`interface="socketcand"`), SavvyCAN and Kayak can use any adapter the app supports. The text protocol is already implemented on the client side in `SocketcandChannel`.
+
+### Architecture
+
+- **New project `CanToolBox.Integration`** (net10.0, no WPF): the `IToolBoxHost` interface, its DTOs, and everything that is not UI. Operations:
+  - status;
+  - devices: list, open (with a `BusConfig`) and close channels;
+  - frames: send, the trace since a sequence number with a filter, per-ID statistics, and a frame subscription;
+  - databases: load and unload (`j1939` too), decode a frame, list messages and signals, signal values and a subscription, encode and send a message from signal values;
+  - recording: start and stop, with the Recording tab's triggers and splitting;
+  - transmit list: rows on and off, and cyclic messages;
+  - scripts: run a saved script or code, its output, stop;
+  - diagnostics: UDS request/response, OBD-II PIDs, VIN and DTCs, J1939 nodes and DM1;
+  - XCP/CCP: connect with an A2L, read, write, measure;
+  - bus health.
+
+  Every operation is async and takes a `CancellationToken`. Results are records that serialize to JSON with System.Text.Json (source-generated).
+- **Two hosts.**
+  - `HeadlessHost` (in Integration) owns adapters, channels, the `FrameDispatcher`, a `DbcSet`, a trace ring and the recorder. It's built from what the CLI already does in `Devices`, `BusCommands` and `ScriptCommands`, which then move into it so the CLI and the server share one code path.
+  - `AppHost` (in App) implements the same interface over `MainViewModel` and its tab view models. It runs each call on the UI dispatcher, so the API and the window always show the same state: a channel the API opens shows up in the app, and a DBC the user loads decodes for the API.
+- **The server** is ASP.NET Core minimal APIs on Kestrel (`FrameworkReference Microsoft.AspNetCore.App`), in a `CanToolBox.Integration.Server` library that both the app and `cantoolbox serve` start:
+  - the MCP endpoint comes from `ModelContextProtocol.AspNetCore` (2.4.1 on NuGet today; check the version when starting);
+  - stdio MCP uses `ModelContextProtocol`;
+  - OpenAPI comes from `Microsoft.AspNetCore.OpenApi`.
+  - Size cost: the release zip is self-contained, and ASP.NET Core adds about 20 MB to it.
+- **Streams.** A dispatcher sink per subscriber with a bounded channel (drop the oldest, count what was dropped, send the count in the stream). The filter syntax is the app's own (`7DF`, `100-1FF`, `!123`, `fd`, `err`, `ch1`, `data=11..33`). Signal streams send changes only, or every value with `all=true`, throttled to a given rate.
+- **Frame JSON:** `{ "seq": 123, "t": 12.345678, "tNs": …, "ch": 1, "dir": "rx", "id": "18FEF100", "ext": true, "fmt": "fd", "brs": true, "dlc": 8, "data": "11 22 33" }`. Sending takes the same object, or the send box text (`18FEF100#1122`), which the app already parses.
+
+### HTTP API, version 1 (sketch)
+
+| Method and path | What it does |
+|---|---|
+| `GET /api/v1/status` | Version, open channels (device, bitrate, FD, load, state), loaded databases, recording, permission level |
+| `GET /api/v1/devices` | What `cantoolbox devices` lists |
+| `POST /api/v1/channels`, `DELETE /api/v1/channels/{ch}` | Open (device, bitrate, fd, dataBitrate, listenOnly) and close |
+| `POST /api/v1/channels/{ch}/frames` | Send one frame or a list; `count` and `periodMs` for a burst |
+| `GET /api/v1/frames?since=&filter=&limit=` | The trace since a sequence number |
+| `WS /api/v1/stream/frames?filter=` | Live frames |
+| `GET /api/v1/messages` | Per-ID view: count, cycle time, last payload, decoded name |
+| `POST /api/v1/databases`, `DELETE /api/v1/databases` | Load a file path (DBC, LDF, ARXML, KCD, SYM) or `j1939`; unload all |
+| `GET /api/v1/signals`, `GET /api/v1/signals/{message}.{signal}` | Latest values; `WS /api/v1/stream/signals?names=` live |
+| `POST /api/v1/channels/{ch}/messages/{name}` | Encode from signal values and send, once or cyclic |
+| `POST /api/v1/decode` | Decode a frame given in the body with the loaded databases |
+| `POST /api/v1/recording`, `DELETE /api/v1/recording` | Start (path, filter, triggers, split) and stop |
+| `POST /api/v1/scripts/run`, `GET /api/v1/scripts/{id}`, `DELETE /api/v1/scripts/{id}` | Run, read output and result, stop |
+| `POST /api/v1/uds`, `POST /api/v1/obd/{pid}`, `GET /api/v1/j1939/nodes` | Diagnostics on a channel |
+| `POST /api/v1/xcp/sessions`, `GET`/`PUT /api/v1/xcp/sessions/{id}/values/{name}`, `WS …/measure?names=` | Measurement and calibration |
+| `GET /api/v1/health/{ch}` | Errors by type, TEC/REC, load history |
+
+Errors use RFC 9457 problem details: `400` for a mistake in the request, `403` when the permission level is too low, `404` for no such channel or signal, `409` when the bus is not open or a recording is already running, and `504` when an ECU does not answer.
+
+### MCP server
+
+- **Read-only tools:** `get_status`, `list_devices`, `list_channels`, `get_recent_frames` (filter, at most 500), `get_message_stats`, `list_messages`, `describe_message`, `get_signal_values`, `decode_frame`, `j1939_lookup` (PGN/SPN/FMI names from `J1939Catalog`), `bus_health`, `summarize_log` (a log file's IDs, rates, errors and decoded signals; reads only).
+- **Tools that act:** `open_channel`, `close_channel`, `send_frame`, `send_message` (from signal values), `uds_request`, `obd_read`, `start_recording`, `stop_recording`, `run_script`, `xcp_read`, `xcp_write`.
+- **Annotations:** tools carry `readOnlyHint`, `destructiveHint` and `openWorldHint`, so clients ask the user before anything that acts.
+- **Results are text first:** a short table, plus `structuredContent` with the same data as JSON. Long answers are cut down and say how much was left out.
+- **Resources:** `canbus://databases/{file}/messages/{name}` (a message and its signals), `canbus://trace/recent`, and `canbus://a2l/{file}`. There are no prompts in version 1.
+- **Two transports:**
+  - Streamable HTTP at `/mcp` on the running app's server, using the same token.
+  - `cantoolbox mcp` over stdio for Claude Code or Claude Desktop config. It either runs the headless host itself (`--device virtual:demo --dbc …`) or attaches to the running app (`--attach`, which uses the token from `%APPDATA%`).
+- The README gets the `claude mcp add` line and the Claude Desktop JSON.
+
+### Safety
+
+- **Off by default.** Turn it on with **Settings → Integration**: port (default 47800), MCP on or off, socketcand on or off, and the permission level.
+- **This PC only.** Kestrel binds to 127.0.0.1 and [::1] only. Every request needs `Authorization: Bearer <token>`. The token is random, kept in `%APPDATA%\CANbusToolBox\api-token`, and can be regenerated in the settings. `Origin` and `Host` are checked against loopback, against DNS rebinding, as the MCP spec asks for HTTP servers. CORS is off.
+- **Permission levels:**
+  - **Observe**: read-only.
+  - **Transmit**: send frames and diagnostic requests on channels that are already open.
+  - **Control**: open and close channels, record, run scripts, write calibration.
+
+  Each level is checked inside the host, so every interface gets the same check.
+- **Out of the API in version 1:** flashing, DTC clearing, ECU reset and writing a DID. They can be added later behind their own setting.
+- **Only devices the user allows.** The API only opens devices the user has already opened in the app or added to an allow list. Probing an unknown serial port with SLCAN can upset a device that isn't a CAN adapter, such as a radio's CP210x port. A listen-only channel refuses to send.
+- **Limits:** frames per second (default 1,000) and diagnostic requests per second.
+- **Visible:** the status bar shows "API: n clients", and an **Integration** log tab lists every call that acted (time, client, operation, result). The headless server writes the same lines to stdout.
+
+### Steps
+
+1. **Service layer.** `CanToolBox.Integration` with `IToolBoxHost`, the DTOs and `HeadlessHost`. Move the CLI's device, record and script code into it. Tests against `virtual:demo`. ✓ (2026-12-13):
+   - `IToolBoxHost` has 33 operations. The DTOs are in `Contracts.cs`, and `ToolBoxException` carries a `ToolBoxErrorKind` (BadRequest, Forbidden, NotFound, Conflict, TooManyRequests, Timeout, Failed).
+   - `DeviceCatalog` now holds the adapter list, device-text lookup and bus settings; the CLI's `Devices` calls it.
+   - `HeadlessHost` covers channels, the trace with sequence numbers, frame and signal subscriptions (drop-oldest, counted), the per-ID view, databases, send by signal values, recording, health, UDS, OBD, XCP/CCP and scripts.
+     - Permissions are checked in every call.
+     - Only allowed devices open (`virtual:*` by default).
+     - Sends are rate-limited: 1,000 frames/s and 50 requests/s by default.
+     - UDS 11, 14, 2E, 34–38 and 3D are refused. Services that change an ECU's state (10, 27, 28, 2F, 31, 85 …) need Control.
+     - Every call that acts raises `Activity`.
+   - The CLI's record and script commands still have their own code. They move onto the host with `cantoolbox serve` in step 2.
+   - 13 tests in `Phase16Tests.cs`; 606/606 pass.
+2. **HTTP API.** Endpoints, WebSocket streams, token and origin checks, problem details, OpenAPI; `cantoolbox serve`. Tests with `Microsoft.AspNetCore.TestHost` and a real loopback socket for WebSockets.
+3. **In the app.** `AppHost` over the view models (UI-thread marshalling), the Integration settings, the status indicator and the activity log. Tests on `AppHost` with the demo device, and the app checked by hand.
+4. **MCP server.** Tools and resources over `IToolBoxHost`, `/mcp` and `cantoolbox mcp`. Tests drive both transports with the SDK's MCP client, then a hand check from Claude Code against `virtual:demo`.
+5. **socketcand server.** `< open >`, `< rawmode >`, `< send >`, frames, `< echo >`. Tests with our own `SocketcandChannel` as the client, then python-can by hand.
+6. **Docs and samples.** README section, `samples/api-demo.py` (requests + websockets), `samples/api-demo.ps1`, the MCP config lines, and PLAN results.
+
+Effort: L for steps 1–3, M for step 4, S–M for step 5.
+
+### Open questions
+
+- Should the app's API be allowed to open devices at all, or only use channels the user opened? The plan above uses an allow list.
+- Is port 47800 the default, and should the server start with the app when turned on?
+- Is version 1 local only? Serving the LAN would need TLS and a real login, and is left out of version 1.
+- Should the headless `cantoolbox serve` and `cantoolbox mcp` share the app's settings and token, or have their own?
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -268,7 +379,7 @@ High value, large effort:
 | F16 | More adapters: Intrepid (icsneo), Ixxat (VCI), ZLG | Broader hardware | M each |
 | F17 | ✓ (Phase 9) Compare two logs: IDs and bits that differ | Key reverse-engineering workflow | M |
 
-Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
+Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L; the socket is planned in Phase 16); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
 Suggested order after Phase 15: F15 (ODX/PDX or a DID/DTC text database) fits beside UDS and XCP; F16 adapters as hardware turns up. XCP follow-ups if real ECUs need them: seed and key, static DAQ lists, block transfer, CAN FD.
 
