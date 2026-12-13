@@ -589,7 +589,7 @@ public sealed class HealthCommandTests : IDisposable
     [Fact]
     public async Task WatchesABus()
     {
-        (int code, string output, _) = await Run("health", "--device", "virtual:demo", "--bitrate", "250k", "--duration", "1500ms", "--fail-on-errors");
+        (int code, string output, _) = await Run("health", "--device", "virtual:demo", "--bitrate", "250k", "--duration", "4s", "--fail-on-errors"); // 96 errors needed; a loaded runner delivers fewer per second
         Assert.Equal(1, code);
         Assert.Contains("Stuff error", output, StringComparison.Ordinal);
         Assert.Matches("worst Error(Warning|Passive)", output); // the virtual node's REC climbs by one per error

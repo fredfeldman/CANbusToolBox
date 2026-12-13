@@ -96,7 +96,7 @@ public sealed class DoIpGatewayTests : IAsyncLifetime
     public Task DisposeAsync() => _demo.DisposeAsync().AsTask();
 
     private Task<DoIpConnection> ConnectAsync(ushort tester = DoIp.DefaultTesterAddress, byte activationType = 0) =>
-        DoIpConnection.ConnectAsync(new DoIpConnectionOptions { Host = "127.0.0.1", Port = TcpPort, TesterAddress = tester, ActivationType = activationType });
+        DoIpConnection.ConnectAsync(new DoIpConnectionOptions { Host = "127.0.0.1", Port = TcpPort, TesterAddress = tester, ActivationType = activationType, ControlTimeout = TimeSpan.FromSeconds(10) }); // a loaded CI runner has missed 2 s
 
     private static UdsClient Patient(UdsClient uds)
     {
