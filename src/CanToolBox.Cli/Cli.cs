@@ -60,7 +60,7 @@ internal static class Cli
     public const int Error = 3;
 
     private static readonly CliOption Help = new("help", null, "Show this help");
-    private static readonly CliOption Dbc = new("dbc", "FILE", "A DBC, LDF, ARXML, KCD or SYM file to decode with; give it again for more", Repeatable: true);
+    private static readonly CliOption Dbc = new("dbc", "FILE", "A DBC, LDF, ARXML, KCD or SYM file to decode with, or j1939 for the built-in J1939 groups; give it again for more", Repeatable: true);
 
     internal static IReadOnlyList<CliCommand> Commands { get; } =
     [
@@ -178,6 +178,10 @@ internal static class Cli
             ],
             DoIpCommands.GatewayAsync,
             "cantoolbox doip-gateway --verbose"),
+        new("xcp", string.Empty, "Measure and calibrate an ECU with XCP on CAN or CCP and its A2L file: read, write, DAQ",
+            XcpCommands.Options,
+            XcpCommands.RunAsync,
+            "cantoolbox xcp --device virtual:demo --a2l samples\\demo-xcp.a2l --read IdleSpeedTarget --write IdleSpeedTarget=900 --measure EngineSpeed,CoolantTemp --duration 5s"),
     ];
 
     /// <param name="network">The virtual buses to use (tests give their own).</param>

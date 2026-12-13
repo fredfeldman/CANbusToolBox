@@ -1,0 +1,118 @@
+ASAP2_VERSION 1 71
+/* The demo ECU of CANbus Tool Box (virtual:demo): XCP on CAN 7F0/7F1, CCP 6E0/6E1 station 0x39. */
+/begin PROJECT DemoProject "CANbus Tool Box demo"
+  /begin HEADER "Demo engine controller"
+    VERSION "1.0"
+  /end HEADER
+
+  /begin MODULE DemoEcu "Demo engine controller"
+
+    /begin MOD_COMMON "Intel byte order"
+      BYTE_ORDER MSB_LAST
+      ALIGNMENT_BYTE 1
+      ALIGNMENT_WORD 1
+      ALIGNMENT_LONG 1
+      ALIGNMENT_FLOAT32_IEEE 1
+    /end MOD_COMMON
+
+    /begin IF_DATA XCP
+      /begin PROTOCOL_LAYER
+        0x0101 25 25 25 25 25 25 25 8 8 BYTE_ORDER_MSB_LAST ADDRESS_GRANULARITY_BYTE
+      /end PROTOCOL_LAYER
+      /begin DAQ
+        DYNAMIC 4 2 0 OPTIMISATION_TYPE_DEFAULT ADDRESS_EXTENSION_FREE IDENTIFICATION_FIELD_TYPE_ABSOLUTE
+        GRANULARITY_ODT_ENTRY_SIZE_DAQ_BYTE 7 NO_OVERLOAD_INDICATION
+        /begin EVENT "10ms" "10ms" 0 DAQ 4 10 6 0 /end EVENT
+        /begin EVENT "100ms" "100ms" 1 DAQ 4 100 6 0 /end EVENT
+      /end DAQ
+      /begin XCP_ON_CAN 0x0100
+        CAN_ID_MASTER 0x7F0
+        CAN_ID_SLAVE 0x7F1
+        BAUDRATE 500000
+      /end XCP_ON_CAN
+    /end IF_DATA
+
+    /begin IF_DATA ASAP1B_CCP
+      /begin SOURCE "10ms" 4 1
+        /begin QP_BLOB 0 8 0x6E1 /end QP_BLOB
+      /end SOURCE
+      /begin RASTER "10ms" "10ms" 0 4 1 /end RASTER
+      /begin RASTER "100ms" "100ms" 1 4 10 /end RASTER
+      /begin TP_BLOB 0x0201 0x0204 0x6E0 0x6E1 0x0039 0 /end TP_BLOB
+    /end IF_DATA
+
+    /* ---- Conversions ---- */
+    /begin COMPU_METHOD CM_IDENTICAL "" IDENTICAL "%6.0" "" /end COMPU_METHOD
+    /begin COMPU_METHOD CM_RPM "Engine speed" IDENTICAL "%7.1" "rpm" /end COMPU_METHOD
+    /begin COMPU_METHOD CM_RPM_INT "" LINEAR "%5.0" "rpm"
+      COEFFS_LINEAR 1 0
+    /end COMPU_METHOD
+    /begin COMPU_METHOD CM_TEMP "Temperature, 1 degC per bit, -40 offset" LINEAR "%4.0" "degC"
+      COEFFS_LINEAR 1 -40
+    /end COMPU_METHOD
+    /begin COMPU_METHOD CM_PERCENT_001 "0.01 % per bit" RAT_FUNC "%6.2" "%"
+      COEFFS 0 100 0 0 0 1
+    /end COMPU_METHOD
+    /begin COMPU_METHOD CM_GAIN "0.01 per bit" RAT_FUNC "%5.2" ""
+      COEFFS 0 100 0 0 0 1
+    /end COMPU_METHOD
+    /begin COMPU_METHOD CM_PERCENT "" IDENTICAL "%3.0" "%" /end COMPU_METHOD
+    /begin COMPU_METHOD CM_GEAR "Selector position" TAB_VERB "%1.0" ""
+      COMPU_TAB_REF VT_GEAR
+    /end COMPU_METHOD
+    /begin COMPU_VTAB VT_GEAR "Selector position" TAB_VERB 4
+      0 "P"
+      1 "R"
+      2 "N"
+      3 "D"
+    /end COMPU_VTAB
+
+    /* ---- Record layouts ---- */
+    /begin RECORD_LAYOUT RL_UBYTE FNC_VALUES 1 UBYTE COLUMN_DIR DIRECT /end RECORD_LAYOUT
+    /begin RECORD_LAYOUT RL_UWORD FNC_VALUES 1 UWORD COLUMN_DIR DIRECT /end RECORD_LAYOUT
+
+    /* ---- Measurements ---- */
+    /begin MEASUREMENT EngineSpeed "Engine speed" FLOAT32_IEEE CM_RPM 0 0 0 10000
+      ECU_ADDRESS 0x20000000
+    /end MEASUREMENT
+    /begin MEASUREMENT CoolantTemp "Coolant temperature" UBYTE CM_TEMP 0 0 -40 215
+      ECU_ADDRESS 0x20000004
+    /end MEASUREMENT
+    /begin MEASUREMENT Gear "Selector position" UBYTE CM_GEAR 0 0 0 3
+      ECU_ADDRESS 0x20000005
+    /end MEASUREMENT
+    /begin MEASUREMENT Counter "10 ms task counter" UWORD CM_IDENTICAL 0 0 0 65535
+      ECU_ADDRESS 0x20000006
+    /end MEASUREMENT
+    /begin MEASUREMENT Throttle "Throttle position" SWORD CM_PERCENT_001 0 0 -100 100
+      ECU_ADDRESS 0x20000008
+      READ_WRITE
+    /end MEASUREMENT
+
+    /* ---- Characteristics ---- */
+    /begin CHARACTERISTIC IdleSpeedTarget "Idle speed target" VALUE 0x20000010 RL_UWORD 0 CM_RPM_INT 600 1200
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC TempGain "Warm-up rate factor" VALUE 0x20000012 RL_UWORD 0 CM_GAIN 0 5
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC FanCurve "Fan duty over coolant temperature" CURVE 0x20000014 RL_UBYTE 0 CM_PERCENT 0 100
+      /begin AXIS_DESCR FIX_AXIS NO_INPUT_QUANTITY CM_TEMP 8 -40 215
+        FIX_AXIS_PAR_DIST 40 10 8
+      /end AXIS_DESCR
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC RevLimits "Rev limits per gear" VAL_BLK 0x20000020 RL_UWORD 0 CM_RPM_INT 3000 8000
+      NUMBER 4
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC EcuName "ECU name" ASCII 0x20000030 RL_UBYTE 0 CM_IDENTICAL 0 255
+      NUMBER 16
+    /end CHARACTERISTIC
+    /begin CHARACTERISTIC SpeedMap "Base map, 4 x 4" MAP 0x20000040 RL_UBYTE 0 CM_PERCENT 0 100
+      /begin AXIS_DESCR FIX_AXIS NO_INPUT_QUANTITY CM_RPM_INT 4 0 6000
+        FIX_AXIS_PAR_DIST 0 2000 4
+      /end AXIS_DESCR
+      /begin AXIS_DESCR FIX_AXIS NO_INPUT_QUANTITY CM_PERCENT 4 0 100
+        FIX_AXIS_PAR_DIST 0 25 4
+      /end AXIS_DESCR
+    /end CHARACTERISTIC
+
+  /end MODULE
+/end PROJECT

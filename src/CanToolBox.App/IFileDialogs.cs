@@ -15,6 +15,9 @@ public interface IFileDialogs
     /// <summary>Asks for an EDS or DCF file; null when cancelled.</summary>
     string? PickEdsToOpen();
 
+    /// <summary>Asks for an ASAM A2L file; null when cancelled.</summary>
+    string? PickA2lToOpen();
+
     /// <summary>Asks for a firmware file to flash (Intel HEX, S-record or binary); null when cancelled.</summary>
     string? PickFirmwareToOpen();
 

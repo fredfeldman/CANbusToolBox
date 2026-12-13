@@ -5,6 +5,7 @@
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:CanToolBox.App"
         xmlns:signals="clr-namespace:CanToolBox.App.Signals"
+        xmlns:panels="clr-namespace:CanToolBox.App.Panels"
         xmlns:bits="clr-namespace:CanToolBox.App.Bits"
         xmlns:dbced="clr-namespace:CanToolBox.App.DbcEditor"
         xmlns:cmp="clr-namespace:CanToolBox.App.Compare"
@@ -92,6 +93,8 @@
                 <Separator />
                 <Button Content="DBC…" Padding="8,2" Command="{Binding LoadDbcFileCommand}"
                         ToolTip="Load a DBC file to decode signals; load the same file again after editing it" />
+                <Button Content="J1939" Padding="8,2" Command="{Binding LoadJ1939Command}"
+                        ToolTip="Decode common J1939 parameter groups (EEC1, CCVS, ET1 …) by name, without a DBC file" />
                 <TextBlock Style="{StaticResource Label}" Text="{Binding DbcText}" AutomationProperties.Name="DBC files" />
                 <Button Content="✕" Padding="6,2" Command="{Binding UnloadDbcCommand}" ToolTip="Unload all DBC files" AutomationProperties.Name="Unload DBC files" />
             </ToolBar>
@@ -324,6 +327,104 @@
                         </ToolBar>
                         <signals:SignalPlot x:Name="Plot" Signals="{Binding PlottedSignals}" WindowSeconds="{Binding PlotWindow.Seconds}"
                                             EndNs="{Binding PlotEndNs}" TimeBaseNs="{Binding TimeBaseNs}" />
+                    </DockPanel>
+                </TabItem>
+                <TabItem x:Name="PanelsTab" Header="Panels" DataContext="{Binding Panels}">
+                    <DockPanel>
+                        <ToolBar DockPanel.Dock="Top">
+                            <TextBlock Style="{StaticResource Label}" Text="Add" />
+                            <ComboBox Width="90" ItemsSource="{Binding Kinds}" SelectedItem="{Binding NewKind}" AutomationProperties.Name="Panel kind" />
+                            <TextBlock Style="{StaticResource Label}" Text="Signal" />
+                            <ComboBox Width="260" IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding SignalChoices}"
+                                      Text="{Binding NewSignal, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Signal"
+                                      ToolTip="Message.Signal from the loaded databases; the X axis of an XY plot" />
+                            <TextBlock Style="{StaticResource Label}" Text="Y" Visibility="{Binding NewIsXy, Converter={StaticResource BoolToVisibility}}" />
+                            <ComboBox Width="260" IsEditable="True" IsTextSearchEnabled="True" ItemsSource="{Binding SignalChoices}"
+                                      Text="{Binding NewYSignal, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Y signal"
+                                      Visibility="{Binding NewIsXy, Converter={StaticResource BoolToVisibility}}" />
+                            <Button Content="Add panel" Padding="8,2" Command="{Binding AddCommand}" />
+                            <TextBlock Style="{StaticResource Label}" Foreground="Gray"
+                                       Text="Panels follow the newest value of each signal · the layout is kept for the next start" />
+                        </ToolBar>
+                        <Grid>
+                            <TextBlock Text="Load a DBC (or J1939), pick a signal and add a gauge, numeric display, bar or XY plot."
+                                       Foreground="Gray" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Visibility="{Binding IsEmpty, Converter={StaticResource BoolToVisibility}}" />
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <ItemsControl ItemsSource="{Binding Items}" Margin="4">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <WrapPanel />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type panels:PanelItem}">
+                                            <Border x:Name="Card" Width="240" Height="250" Margin="4" Padding="8" BorderBrush="#FFD0D0D0" BorderThickness="1"
+                                                    CornerRadius="4" Background="White">
+                                                <DockPanel>
+                                                    <DockPanel DockPanel.Dock="Top">
+                                                        <Button DockPanel.Dock="Right" Content="✕" Padding="4,0" BorderThickness="0" Background="Transparent"
+                                                                Command="{Binding DataContext.RemoveCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                CommandParameter="{Binding}" ToolTip="Remove this panel" AutomationProperties.Name="Remove panel" />
+                                                        <Button DockPanel.Dock="Right" Content="◀" Padding="4,0" BorderThickness="0" Background="Transparent"
+                                                                Command="{Binding DataContext.MoveLeftCommand, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                                CommandParameter="{Binding}" ToolTip="Move this panel left" AutomationProperties.Name="Move panel left" />
+                                                        <TextBox Text="{Binding Title, UpdateSourceTrigger=LostFocus}" FontWeight="SemiBold" BorderThickness="0"
+                                                                 Background="Transparent" AutomationProperties.Name="Panel title" ToolTip="{Binding Signal}" />
+                                                    </DockPanel>
+                                                    <DockPanel DockPanel.Dock="Bottom" Margin="0,4,0,0">
+                                                        <StackPanel Orientation="Horizontal" Visibility="{Binding HasRange, Converter={StaticResource BoolToVisibility}}">
+                                                            <TextBlock Text="Range" Foreground="Gray" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                            <TextBox Width="60" Text="{Binding MinText, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="Minimum" />
+                                                            <TextBlock Text="…" Margin="3,0" VerticalAlignment="Center" />
+                                                            <TextBox Width="60" Text="{Binding MaxText, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="Maximum" />
+                                                        </StackPanel>
+                                                        <StackPanel Orientation="Horizontal" Visibility="{Binding IsXy, Converter={StaticResource BoolToVisibility}}">
+                                                            <TextBlock Text="Last" Foreground="Gray" VerticalAlignment="Center" Margin="0,0,4,0" />
+                                                            <TextBox Width="40" Text="{Binding WindowSeconds, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="Seconds shown" />
+                                                            <TextBlock Text="s" Foreground="Gray" VerticalAlignment="Center" Margin="3,0,0,0" />
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                    <StackPanel DockPanel.Dock="Bottom" HorizontalAlignment="Center" x:Name="Readout">
+                                                        <TextBlock HorizontalAlignment="Center" FontFamily="Consolas" FontSize="22">
+                                                            <Run Text="{Binding ValueText, Mode=OneWay}" /><Run Text=" " /><Run Text="{Binding Unit, Mode=OneWay}" FontSize="13" Foreground="Gray" />
+                                                        </TextBlock>
+                                                        <TextBlock HorizontalAlignment="Center" Foreground="Gray" Text="{Binding Description}" />
+                                                    </StackPanel>
+                                                    <Grid>
+                                                        <panels:GaugeView x:Name="Gauge" Visibility="Collapsed" Fraction="{Binding Fraction}" Minimum="{Binding Minimum}"
+                                                                          Maximum="{Binding Maximum}" HasValue="{Binding HasValue}" />
+                                                        <panels:BarView x:Name="Bar" Visibility="Collapsed" VerticalAlignment="Center" Height="48" Fraction="{Binding Fraction}"
+                                                                        Minimum="{Binding Minimum}" Maximum="{Binding Maximum}" />
+                                                        <panels:XyPlotView x:Name="Xy" Visibility="Collapsed" Points="{Binding Points}" XLabel="{Binding XLabel}" YLabel="{Binding YLabel}" />
+                                                    </Grid>
+                                                </DockPanel>
+                                            </Border>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding Kind}" Value="Gauge">
+                                                    <Setter TargetName="Gauge" Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Kind}" Value="Bar">
+                                                    <Setter TargetName="Bar" Property="Visibility" Value="Visible" />
+                                                    <Setter TargetName="Card" Property="Height" Value="150" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Kind}" Value="Numeric">
+                                                    <Setter TargetName="Card" Property="Height" Value="130" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding Kind}" Value="XyPlot">
+                                                    <Setter TargetName="Xy" Property="Visibility" Value="Visible" />
+                                                    <Setter TargetName="Card" Property="Width" Value="420" />
+                                                    <Setter TargetName="Card" Property="Height" Value="320" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding HasValue}" Value="False">
+                                                    <Setter TargetName="Card" Property="Opacity" Value="0.55" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                        </Grid>
                     </DockPanel>
                 </TabItem>
                 <TabItem x:Name="DbcTab" Header="DBC" DataContext="{Binding DbcEditor}">
@@ -1226,6 +1327,74 @@
                             </DockPanel>
                         </Grid>
                     </Grid>
+                </TabItem>
+                <TabItem Header="XCP/CCP" DataContext="{Binding Calibration}">
+                    <DockPanel>
+                        <WrapPanel DockPanel.Dock="Top" Margin="2,2,2,4">
+                            <Button Content="A2L…" Padding="8,2" Command="{Binding LoadA2lCommand}" ToolTip="Load the ECU's A2L file (samples\demo-xcp.a2l for the demo ECU)" />
+                            <TextBlock Style="{StaticResource Label}" Text="{Binding A2lText}" />
+                            <TextBlock Style="{StaticResource Label}" Text="Protocol" Margin="12,0,4,0" />
+                            <ComboBox Width="60" ItemsSource="{Binding Protocols}" SelectedItem="{Binding Protocol}" AutomationProperties.Name="Protocol"
+                                      IsEnabled="{Binding IsConnected, Converter={StaticResource Not}}" />
+                            <TextBlock Style="{StaticResource Label}" Text="Command ID" Margin="8,0,4,0" />
+                            <TextBox Width="70" Text="{Binding CommandIdText, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" AutomationProperties.Name="Command CAN ID"
+                                     ToolTip="Master to ECU, hex: XCP CAN_ID_MASTER, CCP CRO" IsEnabled="{Binding IsConnected, Converter={StaticResource Not}}" />
+                            <TextBlock Style="{StaticResource Label}" Text="Answer ID" Margin="8,0,4,0" />
+                            <TextBox Width="70" Text="{Binding ResponseIdText, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" AutomationProperties.Name="Answer CAN ID"
+                                     ToolTip="ECU to master, hex: XCP CAN_ID_SLAVE, CCP DTO" IsEnabled="{Binding IsConnected, Converter={StaticResource Not}}" />
+                            <TextBlock Style="{StaticResource Label}" Text="Station" Margin="8,0,4,0" Visibility="{Binding IsCcp, Converter={StaticResource BoolToVisibility}}" />
+                            <TextBox Width="50" Text="{Binding StationText, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas" AutomationProperties.Name="CCP station address"
+                                     Visibility="{Binding IsCcp, Converter={StaticResource BoolToVisibility}}" IsEnabled="{Binding IsConnected, Converter={StaticResource Not}}" />
+                            <Button Content="Connect" Margin="8,0,0,0" Padding="8,2" Command="{Binding ConnectCommand}" ToolTip="Connect to the ECU on the active channel and read every value" />
+                            <Button Content="Disconnect" Margin="4,0,0,0" Padding="8,2" Command="{Binding DisconnectCommand}" />
+                            <Button Content="Read all" Margin="4,0,0,0" Padding="8,2" Command="{Binding ReadAllCommand}" />
+                        </WrapPanel>
+                        <WrapPanel DockPanel.Dock="Top" Margin="2,0,2,4">
+                            <TextBlock Style="{StaticResource Label}" Text="Measure on" />
+                            <ComboBox Width="190" ItemsSource="{Binding EventChoices}" SelectedItem="{Binding EventChoice}" AutomationProperties.Name="DAQ event"
+                                      ToolTip="The ECU sends the ticked values by DAQ on this event; polling reads them instead" />
+                            <Button Content="▶ Start" Margin="8,0,0,0" Padding="8,2" Command="{Binding StartCommand}" ToolTip="Measure the values ticked in the Measure column" />
+                            <Button Content="■ Stop" Margin="4,0,0,0" Padding="8,2" Command="{Binding StopCommand}" />
+                            <TextBlock Style="{StaticResource Label}" Text="Find" Margin="16,0,4,0" />
+                            <TextBox Width="160" Text="{Binding Filter, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Find a measurement or characteristic" />
+                        </WrapPanel>
+                        <TextBlock DockPanel.Dock="Bottom" Margin="4,2" Text="{Binding StatusText}" TextWrapping="Wrap" Foreground="#FF444444" />
+                        <DataGrid ItemsSource="{Binding VisibleRows}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                  HeadersVisibility="Column" GridLinesVisibility="None" AlternatingRowBackground="#FFF6F6F6" FontSize="12"
+                                  EnableRowVirtualization="True" VirtualizingPanel.IsVirtualizing="True">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="Measure" Width="60" SortMemberPath="Measure">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <CheckBox IsChecked="{Binding Measure, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center"
+                                                      IsEnabled="{Binding DataContext.IsMeasuring, RelativeSource={RelativeSource AncestorType=DataGrid}, Converter={StaticResource Not}}"
+                                                      AutomationProperties.Name="{Binding Name, StringFormat=Measure {0}}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="170" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Kind" Binding="{Binding Kind}" Width="100" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Value" Binding="{Binding Value}" Width="200" IsReadOnly="True" FontFamily="Consolas" />
+                                <DataGridTemplateColumn Header="New value" Width="190">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <DockPanel IsEnabled="{Binding CanWrite}">
+                                                <Button DockPanel.Dock="Right" Content="Write" Padding="6,0" Margin="2,0,0,0"
+                                                        Command="{Binding DataContext.WriteCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}" CommandParameter="{Binding}" />
+                                                <TextBox Text="{Binding NewValue, UpdateSourceTrigger=PropertyChanged}" FontFamily="Consolas"
+                                                         AutomationProperties.Name="{Binding Name, StringFormat=New value of {0}}"
+                                                         ToolTip="A number; several separated by commas for a block, curve or map; text for ASCII or a value-table entry" />
+                                            </DockPanel>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                                <DataGridTextColumn Header="Unit" Binding="{Binding Unit}" Width="55" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Limits" Binding="{Binding Limits}" Width="110" IsReadOnly="True" />
+                                <DataGridTextColumn Header="Address" Binding="{Binding Address}" Width="90" IsReadOnly="True" FontFamily="Consolas" />
+                                <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" IsReadOnly="True" />
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </DockPanel>
                 </TabItem>
             </TabControl>
 

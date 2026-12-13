@@ -231,6 +231,12 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - Samples: `demo.arxml`, `demo.kcd` and `demo.sym` describe demo.dbc's messages, including big-endian, multiplexed, extended and CAN FD ones.
 - 566 tests (14 new in `Phase14Tests.cs`). Each sample decodes 100 random payloads per message exactly like demo.dbc, and so does its DBC conversion. The other tests cover detection by extension and content, refused DTDs, warnings for what cannot be read, SYM ranges and repeated multiplexed signals, an ARXML secured PDU with a float, a big-endian signed signal with mixed scaling and text, and the CLI conversion. The CLI conversion was also run by hand. Not checked: the app by hand, and real OEM ARXML, KCD or SYM files.
 
+## Phase 15 — J1939 names, graphics panels, XCP and CCP (2026-12-13)
+
+- **F10, J1939 names without a DBC.** `J1939Catalog` (Core) names about 70 parameter groups (requests, transport, address claim, DM1–DM21, identification, engine, transmission, brakes, vehicle, aftertreatment; Proprietary B for FF00–FFFF) and the SPNs in them, with the J1939 layout and scaling of the common broadcast groups (EEC1–3, ET1, EFL/P1, LFE, IC1, HOURS, LFC, FD, VEP1, AMB, CCVS, VD, VDHR, DD, VP, VDS, TD, TCO1, ETC1–2, EBC1–2, ERC1, TSC1, AT1T1I), plus names of SPNs often seen in DM1. FMI texts moved there. `J1939Dtc.ToString` names the SPN. `J1939Database` turns the catalog into a `DbcDatabase` (format `BuiltInJ1939`, `ProtocolType` J1939, matched by PGN, two-bit states with Off/On/Error/Not available texts, `Not available`/`Error` values, an `SPN` signal attribute) that `DatabaseFile.Load("j1939")` returns. **App:** a **J1939** button beside **DBC…** adds it after the loaded files, and it is reloaded at the next start. **CLI:** `--dbc j1939`. Opt-in, so it never matches frames on a non-J1939 bus by accident.
+- **F11, graphics panels.** A **Panels** tab of gauges (270° dial), numeric displays, bars and XY plots fed by the signal history. XY points pair each signal's newest value at every sample of either, over a chosen number of seconds (at most 4000 points). Ranges default to the DBC's, or to what the raw bits hold. The layout is saved to `panels.json` (set aside as `.bad` when it cannot be read).
+- **F13, XCP and CCP with A2L.** `A2l` reads ASAP2 files: a tokenizer (comments, quoted strings) and `/begin`/`/end` blocks, then MOD_COMMON byte order, COMPU_METHOD (IDENTICAL, LINEAR, RAT_FUNC, TAB_VERB with COMPU_VTAB), RECORD_LAYOUT FNC_VALUES, MEASUREMENT (ECU_ADDRESS, extension, ARRAY_SIZE/MATRIX_DIM, READ_WRITE, BYTE_ORDER), CHARACTERISTIC (VALUE, VAL_BLK, ASCII, CURVE/MAP with fixed or shared axes; others listed as unsupported), IF_DATA XCP (XCP_ON_CAN IDs and bitrate, EVENTs) and ASAP1B_CCP (TP_BLOB IDs and station, RASTERs). `XcpClient` and `CcpClient` share `CalibrationClientBase` (one command at a time, stale answers dropped, timeout, DAQ cycles assembled from ODTs). XCP: CONNECT (byte order and MAX_CTO/DTO from the ECU), SET_MTA + UPLOAD/DOWNLOAD, dynamic DAQ with absolute ODT numbers. CCP: CONNECT by station, SET_MTA + UPLOAD/DNLOAD, DAQ list 0. `CalibrationSession` reads and writes by name with conversions and limits (writes are read back) and measures by DAQ, falling back to polling when the ECU's DAQ cannot be used. `DemoXcpEcu` on the virtual demo bus answers both protocols over 256 bytes of simulated RAM, with a 10 ms and a 100 ms event; `samples/demo-xcp.a2l` describes it. **App:** an **XCP/CCP** tab (A2L, protocol, IDs, connect, read all, write per row, measure on an event or by polling, find). **CLI:** `cantoolbox xcp` (`--list`, `--read`, `--write`, `--measure`, `--event`, `--poll`, `--duration`, `--csv`, `--ccp`, `--cro`/`--dto`/`--station`). **Scripts:** `OpenXcpAsync(a2l, ccp)`.
+- 593 tests (27 new in `Phase15Tests.cs`): the J1939 catalog's names and layouts (no overlapping SPNs), DM1 text, decoding EEC1/TSC1/CCVS by PGN from any address, DBC precedence and conversion to DBC; panels (gauge values, ranges, XY pairing and window, the saved layout, a broken file); the demo A2L, a big-endian A2L with comments and an unsupported curve, DAQ packing, reading and writing every kind and DAQ over XCP and CCP, polling, timeouts and error codes, the CLI and a script against `virtual:demo`, and the XCP/CCP tab's view model over both protocols. The CLI was also run by hand. Not checked: the app's new tabs by hand, a real ECU or a real A2L (seed and key for XCP, block modes, static DAQ lists, word addressing, CAN FD XCP and timestamps are not done).
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -248,15 +254,15 @@ High value, moderate effort:
 | F7 | ✓ (Phase 11) Headless command line: record, convert (asc→blf, mf4→csv), replay, run script | Bench PCs and CI; core, logging and scripting are already UI-free | M |
 | F8 | ✓ (Phase 11) Test sequences with pass/fail and JUnit/HTML reports | Turns the tool into a test bench | M |
 | F9 | ✓ (Phase 12) Bitrate auto-detect (listen-only at each standard rate) | Plugging into an unknown bus | S–M |
-| F10 | J1939 PGN/SPN names and FMI text without a DBC | DM1 rows today show bare numbers | M |
-| F11 | Graphics panels: gauges, numeric displays, XY plot | Live demos, vehicle tests | M |
+| F10 | ✓ (Phase 15) J1939 PGN/SPN names and FMI text without a DBC | DM1 rows today show bare numbers | M |
+| F11 | ✓ (Phase 15) Graphics panels: gauges, numeric displays, XY plot | Live demos, vehicle tests | M |
 
 High value, large effort:
 
 | # | Feature | Why | Effort |
 |---|---|---|---|
 | F12 | ✓ (Phase 14) ARXML, KCD and SYM import | Many OEM projects ship ARXML only; PCAN users have SYM | L |
-| F13 | XCP on CAN (and CCP) with A2L: DAQ measurement and calibration | The core of CANape, same users as flashing | XL |
+| F13 | ✓ (Phase 15) XCP on CAN (and CCP) with A2L: DAQ measurement and calibration | The core of CANape, same users as flashing | XL |
 | F14 | ✓ (Phase 13) DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
 | F15 | ODX/PDX, or a simpler DID/DTC text database | DIDs and DTCs by name instead of raw bytes | L |
 | F16 | More adapters: Intrepid (icsneo), Ixxat (VCI), ZLG | Broader hardware | M each |
@@ -264,7 +270,7 @@ High value, large effort:
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 14: F13 is the biggest item left; F10 and F11 are the quicker wins.
+Suggested order after Phase 15: F15 (ODX/PDX or a DID/DTC text database) fits beside UDS and XCP; F16 adapters as hardware turns up. XCP follow-ups if real ECUs need them: seed and key, static DAQ lists, block transfer, CAN FD.
 
 ## Notes on adapters
 

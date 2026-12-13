@@ -142,6 +142,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         ReplaySpeed = ReplaySpeeds[1];
         PlotWindow = PlotWindows[1];
         _history = new SignalHistory(_dbc);
+        Panels = new Panels.PanelsViewModel(_history, _dbc, text => StatusText = text);
         _dbc.Changed += (_, _) => OnDbcChanged();
         Recording = new RecordingViewModel(_settings.Recording, _dbc);
         // The tabs and the transmit list work on the active channel.
@@ -151,6 +152,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Health = new HealthViewModel(_health,
             () => SelectedDevice is { } d && _adapters.FirstOrDefault(a => a.Id == d.AdapterId) is { } a ? (a, d) : null,
             IsOpen, rate => SelectedNominalBitrate = rate, busy => IsBusy = busy, text => StatusText = text, dialogs);
+        Calibration = new Calibration.CalibrationViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
         _canOpen = new CanOpenViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
 
         // Reverse engineering: the Bits tab, the DBC editor and the log comparison all end in "define a signal here".
@@ -174,6 +176,12 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             }
         };
     }
+
+    /// <summary>The XCP/CCP tab: measurement and calibration with an A2L file.</summary>
+    public Calibration.CalibrationViewModel Calibration { get; }
+
+    /// <summary>The Panels tab: gauges, numbers, bars and XY plots of signals.</summary>
+    public Panels.PanelsViewModel Panels { get; }
 
     /// <summary>The CANopen tab.</summary>
     public CanOpenViewModel CanOpen => _canOpen;
@@ -550,9 +558,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         await RefreshDeviceListAsync();
         foreach (string path in _settings.DbcFiles.ToList())
         {
-            if (File.Exists(path)) await LoadDbcAsync(path, remember: false);
+            if (File.Exists(path) || J1939Database.IsName(path)) await LoadDbcAsync(path, remember: false);
         }
     }
+
+    /// <summary>Adds the built-in J1939 parameter groups after the loaded files, so a J1939 DBC still wins.</summary>
+    [RelayCommand]
+    private Task LoadJ1939Async() => LoadDbcAsync(J1939Database.Name);
 
     [RelayCommand]
     private async Task LoadDbcFileAsync()
@@ -1327,6 +1339,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Scripts.Refresh();
         Diagnostics.Refresh();
         _canOpen.Refresh();
+        Calibration.Refresh();
         if (!Paused && !_readingLog)
         {
             if (!_rebuilding) AppendNewRows();
@@ -1343,6 +1356,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             TimeBaseNs = _timeBaseNs;
             PlotEndNs = IsConnected && !OpenChannels.All(o => o.Channel is LogPlaybackChannel { Finished: true }) ? now : 0;
             if (PlottedSignals.Count > 0) PlotDataChanged?.Invoke(this, EventArgs.Empty);
+            Panels.Refresh();
         }
 
         if (OpenChannels.Select(o => o.Channel).OfType<LogPlaybackChannel>().FirstOrDefault(p => p.Finished) is { } playback && !_playbackFinishedShown)

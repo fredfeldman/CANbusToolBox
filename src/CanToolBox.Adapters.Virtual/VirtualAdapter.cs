@@ -57,6 +57,8 @@ public sealed class VirtualAdapter : IBusAdapter
 
     private static readonly DeviceInfo DemoCanOpenDevice = new(AdapterId, "demo-canopen", "Demo CANopen I/O node", new AdapterCapabilities());
 
+    private static readonly DeviceInfo DemoXcpDevice = new(AdapterId, "demo-xcp", "Demo XCP/CCP ECU", new AdapterCapabilities());
+
     private static readonly DeviceInfo DemoEcuDevice = new(AdapterId, "demo-diagnostics", "Demo diagnostic ECU", new AdapterCapabilities { SupportsFd = true });
 
     public ValueTask<IBusChannel> OpenAsync(DeviceInfo device, BusConfig config, CancellationToken cancellationToken = default)
@@ -76,7 +78,8 @@ public sealed class VirtualAdapter : IBusAdapter
             var ecuNode = new VirtualChannel(bus, DemoEcuDevice, new BusConfig { FdEnabled = true, ReceiveOwnMessages = false });
             var ecu = new DemoEcu(ecuNode);
             var ioNode = new DemoCanOpenNode(new VirtualChannel(bus, DemoCanOpenDevice, new BusConfig { ReceiveOwnMessages = false }));
-            channel = new VirtualChannel(bus, device, config, new Companions(ioNode, ecu, generator));
+            var xcpEcu = new DemoXcpEcu(new VirtualChannel(bus, DemoXcpDevice, new BusConfig { ReceiveOwnMessages = false }));
+            channel = new VirtualChannel(bus, device, config, new Companions(ioNode, ecu, xcpEcu, generator));
         }
         else if (device.DeviceId == LinDemoDeviceId)
         {

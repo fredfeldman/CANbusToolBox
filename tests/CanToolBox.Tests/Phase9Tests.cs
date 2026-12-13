@@ -581,6 +581,8 @@ public class DbcEditorFileChoiceTests
 
         public string? PickEdsToOpen() => null;
 
+    public string? PickA2lToOpen() => null;
+
         public string? PickFirmwareToOpen() => null;
 
         public string? PickBinaryToSave(string suggestedName) => null;

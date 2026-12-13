@@ -21,6 +21,9 @@ public enum DatabaseFormat
 
     /// <summary>AUTOSAR system description (XML): the CAN clusters in it.</summary>
     Arxml,
+
+    /// <summary>The common J1939 parameter groups built into this tool (<see cref="J1939Database"/>).</summary>
+    BuiltInJ1939,
 }
 
 /// <summary>
@@ -66,11 +69,12 @@ public static class DatabaseFile
         return DatabaseFormat.Dbc;
     }
 
-    /// <summary>Reads a database of any supported format.</summary>
+    /// <summary>Reads a database of any supported format; "j1939" (when no such file exists) is the built-in J1939 list.</summary>
     /// <exception cref="FormatException">The file is not a database this tool can read.</exception>
     public static DbcDatabase Load(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
+        if (J1939Database.IsName(path) && !File.Exists(path)) return J1939Database.Create();
         byte[] bytes = File.ReadAllBytes(path);
         return Parse(bytes, FormatOf(path, bytes), path);
     }

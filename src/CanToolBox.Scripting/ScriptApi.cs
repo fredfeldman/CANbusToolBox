@@ -174,6 +174,21 @@ public class ScriptApi
         return _runner.Own(connection);
     }
 
+    /// <summary>
+    /// Measurement and calibration with an A2L file over XCP on CAN (or CCP with <paramref name="ccp"/>), connected:
+    /// <c>var ecu = await OpenXcpAsync("demo-xcp.a2l");</c> then <c>(await ecu.ReadAsync("EngineSpeed")).Value</c>,
+    /// <c>await ecu.WriteAsync("IdleSpeedTarget", [900])</c>, or <c>ecu.Sample += …</c> and
+    /// <c>await ecu.StartAsync(["EngineSpeed"])</c> for DAQ. The CAN IDs come from the A2L. It lasts until the script ends.
+    /// </summary>
+    public async Task<CalibrationSession> OpenXcpAsync(string a2lPath, bool ccp = false)
+    {
+        A2lFile a2l = A2l.Load(a2lPath);
+        ICalibrationClient client = _runner.Attach(CalibrationSession.CreateClient(a2l, _runner.SendForClientAsync, ccp ? true : a2l.Xcp is null ? null : false));
+        var session = new CalibrationSession(a2l, client);
+        await client.ConnectAsync(Stopping).ConfigureAwait(false);
+        return session;
+    }
+
     /// <summary>An OBD-II client asking 7DF and listening on 7E8–7EF: <c>await OpenObd().ReadVinAsync()</c>.</summary>
     public ObdClient OpenObd() => _runner.Attach(new ObdClient(_runner.SendForClientAsync));
 

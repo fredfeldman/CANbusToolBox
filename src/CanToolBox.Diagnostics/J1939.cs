@@ -59,7 +59,11 @@ public readonly record struct J1939Dtc(uint Spn, byte Fmi, byte OccurrenceCount,
 {
     public byte[] ToBytes() => [(byte)Spn, (byte)(Spn >> 8), (byte)(((Spn >> 11) & 0xE0u) | (Fmi & 0x1Fu)), (byte)((ConversionMethod ? 0x80 : 0) | (OccurrenceCount & 0x7F))];
 
-    public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"SPN {Spn} FMI {Fmi} ({J1939Dm.FmiName(Fmi)}), {OccurrenceCount}×");
+    /// <summary>The parameter's name from the built-in list, or null.</summary>
+    public string? SpnName => J1939Catalog.SpnName(Spn);
+
+    /// <summary>"SPN 110 Engine Coolant Temperature, FMI 0 (above normal, most severe), 3×".</summary>
+    public override string ToString() => string.Create(CultureInfo.InvariantCulture, $"{J1939Catalog.SpnText(Spn)}, FMI {Fmi} ({J1939Catalog.FmiName(Fmi)}), {OccurrenceCount}×");
 }
 
 /// <summary>The lamps and codes of a DM1 (active) or DM2 (previously active) message.</summary>
@@ -112,31 +116,7 @@ public static class J1939Dm
         return [lamps, 0xFF, .. dtcs.SelectMany(d => d.ToBytes())];
     }
 
-    public static string FmiName(byte fmi) => fmi switch
-    {
-        0 => "above normal, most severe",
-        1 => "below normal, most severe",
-        2 => "erratic",
-        3 => "voltage above normal",
-        4 => "voltage below normal",
-        5 => "current below normal",
-        6 => "current above normal",
-        7 => "mechanical system not responding",
-        8 => "abnormal frequency",
-        9 => "abnormal update rate",
-        10 => "abnormal rate of change",
-        11 => "root cause not known",
-        12 => "bad device",
-        13 => "out of calibration",
-        14 => "special instructions",
-        15 => "above normal, least severe",
-        16 => "above normal, moderately severe",
-        17 => "below normal, least severe",
-        18 => "below normal, moderately severe",
-        19 => "received network data in error",
-        31 => "condition exists",
-        _ => "reserved",
-    };
+    public static string FmiName(byte fmi) => J1939Catalog.FmiName(fmi);
 }
 
 /// <summary>

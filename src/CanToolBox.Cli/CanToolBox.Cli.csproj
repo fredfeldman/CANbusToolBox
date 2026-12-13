@@ -32,6 +32,7 @@
     <None Include="..\..\samples\demo.arxml" Link="samples\demo.arxml" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\demo.kcd" Link="samples\demo.kcd" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\demo.sym" Link="samples\demo.sym" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\samples\demo-xcp.a2l" Link="samples\demo-xcp.a2l" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\demo-tests.csx" Link="samples\demo-tests.csx" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

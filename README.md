@@ -91,11 +91,14 @@ Terms of the same kind are alternatives; different kinds must all match. `fd cla
 
 - **Trace** and **Per ID** show the message name and the decoded signals.
 - **Signals** lists every signal seen, with its value, raw value, value-table text and when it last changed. Tick **Plot** to draw it.
+- **Panels** shows signals as gauges, numeric displays, bars or XY plots (one signal against another over the last seconds, such as throttle against engine speed). Pick the kind and a `Message.Signal`, then **Add panel**; set each gauge's range and title on the panel. The layout is kept in `%APPDATA%\CANbusToolBox\panels.json` for the next start.
 - **Plot** draws the ticked signals one lane each, over the last 5 s to 5 min or everything kept (50,000 values per signal). Hover for the values at a moment; Pause freezes the view.
 - **Export signals…** (in the Signals tab) writes the decoded signals of every frame in the trace to a file; **Export from a log file…** does the same for a log without opening it. Pick **All signals** or **Plotted signals**. Formats: CSV with a column per signal and a row per frame (empty where a frame does not carry the signal, or the last value with **Fill gaps** ticked); CSV with a row per value (time, channel, message, signal, value, unit, value name); or MF4 with a channel group per message, for asammdf, MATLAB or CANape. Times are in seconds, as in the trace, or from the first frame of a log. With several channels each column starts with its channel number, such as `2:EngineData.EngineSpeed [rpm]`.
 - In the transmit list, pick a message and press **Add from DBC**, then type physical values (or value-table texts such as `Drive`) in the signal editor beside the list. The frame is encoded for you, and a cyclic row picks up the change on its next send.
 
 Supported: Intel and Motorola signals, signed and float signals, value tables, comments and attributes, simple and extended multiplexing, CAN FD messages, and J1939 messages, which are matched by PGN whatever the priority and source address.
+
+**J1939** (beside **DBC…**) adds a built-in list of common J1939 parameter groups, such as EEC1, ETC1, EBC1, CCVS, ET1, EFL/P1, LFE, VEP1, AMB, IC1, HOURS, VD, DD and TSC1, with their parameters' scaling, units and the `Not available`/`Error` values. It is added after the files already loaded, so a J1939 DBC still wins. The DM1/DM2 results then name each SPN (`SPN 110 Engine Coolant Temperature, FMI 0 (above normal, most severe)`), and the CLI takes `--dbc j1939`.
 
 ARXML, KCD and SYM files decode like DBC files but are not edited in the DBC tab; `cantoolbox convert system.arxml system.dbc` writes one as a DBC file to edit, keeping cycle times, CAN FD and start values as DBC attributes. A `.xml` file is recognised by its content. `samples/demo.arxml`, `samples/demo.kcd` and `samples/demo.sym` describe the same messages as `demo.dbc`.
 
@@ -217,6 +220,7 @@ cantoolbox doip-discover
 cantoolbox doip 192.168.0.10 --target 1001 "10 03" "22 F1 90" "19 02 FF"
 cantoolbox doip-gateway --verbose
 cantoolbox doip-gateway --device pcan:usb1 --bitrate 500k --route 1001=7E0:7E8 --address 0.0.0.0
+cantoolbox xcp --device virtual:demo --a2l samples\demo-xcp.a2l --read IdleSpeedTarget --write IdleSpeedTarget=900 --measure EngineSpeed,CoolantTemp --duration 10s --csv daq.csv
 ```
 
 | Command | What it does |
@@ -233,6 +237,7 @@ cantoolbox doip-gateway --device pcan:usb1 --bitrate 500k --route 1001=7E0:7E8 -
 | `doip-discover` | Vehicle identification over UDP 13400: every network's broadcast and this PC, or `--address` only; `--vin` asks for one VIN. Prints each entity's logical address, VIN, EID, status and power mode. Exit code 1 when none answers |
 | `doip HOST [REQUEST …]` | Connects to a DoIP entity (`host` or `host:port`), activates routing (`--tester`, default 0E80; `--activation`) and sends each request (hex) to `--target` (default: the entity itself), printing the answers. Exit code 1 after a negative answer or a timeout, 3 when the connection or routing is refused |
 | `doip-gateway` | Runs a DoIP gateway until `--duration` or Ctrl+C: the demo ECU behind it, or a real bus with `--device` and one `--route LOGICAL=REQ:RESP` per ECU (normal addressing). Listens on 127.0.0.1:13400 unless `--address` and `--port` say otherwise |
+| `xcp` | Measurement and calibration with `--a2l`: `--list` what the A2L has, `--read NAME`, `--write NAME=VALUE` (`V,V,…` for a block, curve or map; text for ASCII or a value-table entry), `--measure A,B` by DAQ on `--event` (or `--poll 100ms`) until `--duration` or Ctrl+C, with `--csv`. XCP on CAN, or `--ccp`; the CAN IDs come from the A2L or `--cro`/`--dto`/`--station`. Exit code 1 when a read or write is refused |
 
 `--device` takes `adapter:id` from `devices` (`virtual:demo`, `slcan:COM5`, `pcan:…`), part of a device's name, a `socketcand://host/can0` or `cannelloni://host` URL, or a log file, which then plays as the bus (`--playback-speed 0` for as fast as possible). The bus options are `--bitrate` (500k by default, 19.2k on LIN), `--fd`, `--data-bitrate` and `--listen-only`. `run`, `test` and `record` load DBC and LDF files with `--dbc`, given once per file; `run` and `test` record the bus with `--log FILE`. `cantoolbox COMMAND --help` lists every option.
 
@@ -244,7 +249,7 @@ The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to t
 
 - **UDS over ISO-TP**: set the request and response IDs (7E0/7E8 by default; 29-bit and CAN FD if the channel has FD on). Then start a session, reset the ECU, unlock a security level, read one or more DIDs (`F190 F18C`), write a DID (hex bytes, or `"text"` in quotes), read and clear DTCs, start a routine and read its results, or send any request as hex bytes. **Tester present** keeps a session open by sending `3E 80` every 2 s. BS and STmin are what we ask the ECU for when it sends us long answers. **Addressing** is Normal (the CAN ID alone), Extended (every frame starts with the receiver's address: the ECU's going out, the tester's coming back, as BMW-style 6F1/6xx buses use) or Mixed (every frame starts with the same address extension both ways). The demo device's body controller uses extended addressing: request ID 6F1, response ID 640, ECU address 40, tester address F1.
 - **OBD-II**: the VIN, supported PIDs, one PID or all of them decoded, stored/pending/permanent DTCs, clearing them, and the freeze frame. Requests go to 7DF and every ECU that answers on 7E8–7EF is listed.
-- **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1.
+- **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1. Trouble codes show the SPN's name from the built-in J1939 list, and the FMI's meaning.
 
 Every request and response is in the log at the bottom right, with negative responses spelled out.
 
@@ -273,8 +278,29 @@ public sealed class MyEcuKey : CanToolBox.Diagnostics.ISeedKeyAlgorithm
 }
 ```
 
-## CANopen
+## Measurement and calibration (XCP and CCP)
 
+The **XCP/CCP** tab measures and tunes an ECU by name, as CANape and INCA do, with the ECU's A2L file (ASAM MCD-2 MC). Connect to a bus, load the A2L with **A2L…**, check the protocol and CAN IDs (taken from the A2L's `XCP_ON_CAN` or `ASAP1B_CCP` part) and **Connect**: the app reads every value. Type a new value and **Write**: the limits are checked, the value is converted to the ECU's number, written, and read back. Tick **Measure** for values to watch, pick a DAQ event (or polling) and **▶ Start**: the ECU sends them by DAQ and the Value column follows.
+
+- **XCP on CAN** (1.x): CONNECT, SET_MTA, UPLOAD and DOWNLOAD, and dynamic DAQ (FREE_DAQ, ALLOC_DAQ/ODT/ODT_ENTRY, WRITE_DAQ, SET_DAQ_LIST_MODE, START_STOP). Intel or Motorola byte order, as the ECU says on connecting; byte addressing only.
+- **CCP 2.1**: CONNECT by station address, SET_MTA, UPLOAD and DNLOAD, and DAQ list 0 (GET_DAQ_SIZE, SET_DAQ_PTR, WRITE_DAQ, START_STOP).
+- **A2L**: measurements (with arrays and `READ_WRITE`), characteristics of kind VALUE, VAL_BLK, ASCII, and CURVE and MAP with fixed or shared axes, conversions IDENTICAL, LINEAR, RAT_FUNC (the linear form) and TAB_VERB, byte order, events and the CAN IDs. Curves and maps whose axis points are stored with the values, and other conversions, are listed but not converted or not read.
+
+**Virtual: demo traffic** has a demo ECU that answers XCP on 7F0/7F1 and CCP on 6E0/6E1 (station 39), and `samples/demo-xcp.a2l` describes it: engine speed, coolant temperature, gear and a counter to measure; an idle speed target, a warm-up factor, a fan curve, rev limits, a map and a name to tune.
+
+The command line does the same with `cantoolbox xcp`, and scripts with `OpenXcpAsync`:
+
+```csharp
+var ecu = await OpenXcpAsync(@"samples\demo-xcp.a2l");      // or ccp: true
+Print((await ecu.ReadAsync("CoolantTemp")).Text);
+await ecu.WriteAsync("IdleSpeedTarget", [900]);
+ecu.Sample += (_, s) => Print(s.Values[0].Text);
+Print(await ecu.StartAsync(["EngineSpeed"], eventChannel: 0));
+await Task.Delay(2000);
+await ecu.StopAsync();
+```
+
+## CANopen
 The **CANopen** tab is a small CANopen master. Connect to **Virtual: demo traffic** to try it: that bus has a demo node 5 (its EDS is `samples/ctb-demo-io.eds`, loaded by itself on the demo device).
 
 - The node table fills from boot-ups and heartbeats, with each node's NMT state. Send NMT commands to one node or all (node 0), and SYNC.
@@ -327,8 +353,8 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Adapters.Vector` | Vector XL Driver Library |
 | `src/CanToolBox.Adapters.Network` | socketcand and cannelloni bridges to Linux SocketCAN |
 | `src/CanToolBox.Adapters.Plin` | PEAK PLIN-USB (LIN) |
-| `src/CanToolBox.Dbc` | DBC, LDF, ARXML, KCD and SYM readers, DBC writer and edits, signal decoding and encoding, signal history for plots |
-| `src/CanToolBox.Diagnostics` | ISO-TP, DoIP (client, discovery and gateway), UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, seed-key plug-ins, the demo ECU, CANopen master, EDS reader and demo node |
+| `src/CanToolBox.Dbc` | DBC, LDF, ARXML, KCD and SYM readers, the built-in J1939 database, DBC writer and edits, signal decoding and encoding, signal history for plots |
+| `src/CanToolBox.Diagnostics` | ISO-TP, DoIP (client, discovery and gateway), UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, A2L reader, XCP and CCP masters, seed-key plug-ins, the demo ECU and the demo XCP/CCP ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API with test blocks and checks, JUnit and HTML test reports, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
 | `src/CanToolBox.App` | WPF user interface |

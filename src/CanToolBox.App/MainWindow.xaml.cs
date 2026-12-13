@@ -180,6 +180,18 @@ public partial class MainWindow : Window, IFileDialogs
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
 
+    public string? PickA2lToOpen()
+    {
+        string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");
+        var dialog = new OpenFileDialog
+        {
+            Title = "Load an A2L file",
+            Filter = "ASAM MCD-2 MC (*.a2l)|*.a2l|All files (*.*)|*.*",
+            CheckFileExists = true,
+            InitialDirectory = System.IO.Directory.Exists(samples) ? samples : string.Empty,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
     public string? PickDbcToSave(string suggestedName)
     {
         var dialog = new SaveFileDialog
