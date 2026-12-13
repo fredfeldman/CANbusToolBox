@@ -324,6 +324,7 @@ internal sealed class XcpBench : IAsyncDisposable
 }
 
 /// <summary>F13: A2L files, XCP and CCP.</summary>
+[Collection(BusyTests.Name)]
 public class CalibrationTests
 {
     [Fact]
@@ -509,6 +510,7 @@ public class CalibrationTests
 }
 
 /// <summary>F13: cantoolbox xcp against the demo ECU.</summary>
+[Collection(BusyTests.Name)]
 public class XcpCliTests
 {
     private static async Task<(int Code, string Out, string Error)> Run(params string[] args)
@@ -600,6 +602,7 @@ public class XcpCliTests
 }
 
 /// <summary>F13: the XCP/CCP tab against the demo ECU on virtual:demo.</summary>
+[Collection(BusyTests.Name)]
 public class CalibrationViewModelTests
 {
     [Theory]
@@ -674,4 +677,14 @@ public class CalibrationViewModelTests
         Assert.Equal([1.0, 2, 3, 4], CanToolBox.App.Calibration.CalibrationViewModel.ParseValues(a2l.Find("RevLimits")!, "1, 2;3 4"));
         Assert.Null(CanToolBox.App.Calibration.CalibrationViewModel.ParseValues(a2l.Find("RevLimits")!, "1 2 3"));
     }
+}
+
+/// <summary>
+/// Tests that keep buses busy for a while (DAQ every 10 ms, demo traffic). They run on their own, not beside the
+/// other classes, so a small CI runner does not starve the tests that check timing.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class BusyTests
+{
+    public const string Name = "Busy buses";
 }
