@@ -122,6 +122,10 @@
                            ToolTip="Install the vendor's driver to use those interfaces; see the README" />
             </StatusBarItem>
             <StatusBarItem HorizontalAlignment="Right">
+                <TextBlock Text="{Binding Api.StatusBarText}" Margin="0,0,12,0" Foreground="#FF1F6FB4"
+                           ToolTip="The integration API is serving programs on this PC; see the Integration tab" />
+            </StatusBarItem>
+            <StatusBarItem HorizontalAlignment="Right">
                 <TextBlock Text="{Binding CountersText}" />
             </StatusBarItem>
         </StatusBar>
@@ -1394,6 +1398,43 @@
                                 <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="*" IsReadOnly="True" />
                             </DataGrid.Columns>
                         </DataGrid>
+                    </DockPanel>
+                </TabItem>
+                <TabItem Header="Integration" DataContext="{Binding Api}">
+                    <DockPanel>
+                        <WrapPanel DockPanel.Dock="Top" Margin="2,2,2,4">
+                            <Button Content="Start" Padding="8,2" Command="{Binding StartCommand}"
+                                    ToolTip="Serve the HTTP API, MCP and socketcand to programs on this PC; it starts with the app until you stop it" />
+                            <Button Content="Stop" Margin="4,0,0,0" Padding="8,2" Command="{Binding StopCommand}" ToolTip="Stop serving; the channels stay open" />
+                            <TextBlock Style="{StaticResource Label}" Text="Port" Margin="16,0,4,0" />
+                            <TextBox Width="60" Text="{Binding Port, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="API port" />
+                            <TextBlock Style="{StaticResource Label}" Text="Clients may" Margin="12,0,4,0" />
+                            <ComboBox Width="90" ItemsSource="{Binding Permissions}" SelectedItem="{Binding Permission}" AutomationProperties.Name="Permission"
+                                      ToolTip="Observe: read only. Transmit: also send frames, messages, read-only UDS and OBD. Control: also open and close channels, record, scripts, XCP writes and UDS sessions" />
+                            <CheckBox Content="MCP at /mcp" Margin="12,0,0,0" VerticalAlignment="Center" IsChecked="{Binding Mcp}" ToolTip="For AI assistants such as Claude" />
+                            <CheckBox Content="socketcand on port" Margin="12,0,4,0" VerticalAlignment="Center" IsChecked="{Binding Socketcand}"
+                                      ToolTip="For python-can, SavvyCAN and other socketcand clients: bus can0 is channel 1" />
+                            <TextBox Width="60" Text="{Binding SocketcandPort, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="socketcand port"
+                                     IsEnabled="{Binding Socketcand}" />
+                            <Button Content="Apply" Margin="12,0,0,0" Padding="8,2" Command="{Binding ApplyCommand}" ToolTip="Save these settings; restarts the server if it is running" />
+                        </WrapPanel>
+                        <WrapPanel DockPanel.Dock="Top" Margin="2,0,2,4">
+                            <Button Content="Copy token" Padding="8,2" Command="{Binding CopyTokenCommand}" ToolTip="Clients send it as Authorization: Bearer" />
+                            <Button Content="New token" Margin="4,0,0,0" Padding="8,2" Command="{Binding RenewTokenCommand}" ToolTip="Make a new token; clients with the old one are refused" />
+                            <Button Content="Copy Claude Code command" Margin="4,0,0,0" Padding="8,2" Command="{Binding CopyClaudeCommandCommand}"
+                                    ToolTip="The claude mcp add line for this server, with the token" />
+                            <TextBlock Style="{StaticResource Label}" Text="{Binding Address}" Margin="12,0,0,0" FontFamily="Consolas" />
+                        </WrapPanel>
+                        <TextBlock DockPanel.Dock="Top" Margin="4,0,4,2" Text="Devices clients may open themselves (one a line, * for any; ones you open here are allowed too):" />
+                        <TextBox DockPanel.Dock="Top" Margin="2,0,2,4" Height="44" AcceptsReturn="True" VerticalScrollBarVisibility="Auto" FontFamily="Consolas"
+                                 Text="{Binding AllowedDevices, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Allowed devices" />
+                        <TextBlock DockPanel.Dock="Bottom" Margin="4,2" Text="{Binding Status}" TextWrapping="Wrap" Foreground="#FF444444" />
+                        <DockPanel DockPanel.Dock="Top" Margin="2,0">
+                            <Button DockPanel.Dock="Right" Content="Clear" Padding="8,0" Command="{Binding ClearActivityCommand}" />
+                            <TextBlock Text="What clients did" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </DockPanel>
+                        <ListBox ItemsSource="{Binding Activity}" FontFamily="Consolas" FontSize="12" Margin="2" AutomationProperties.Name="API activity"
+                                 VirtualizingPanel.IsVirtualizing="True" />
                     </DockPanel>
                 </TabItem>
             </TabControl>

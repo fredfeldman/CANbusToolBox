@@ -14,6 +14,7 @@
     <ProjectReference Include="..\CanToolBox.Diagnostics\CanToolBox.Diagnostics.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Network\CanToolBox.Adapters.Network.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Plin\CanToolBox.Adapters.Plin.csproj" />
+    <ProjectReference Include="..\CanToolBox.Integration.Server\CanToolBox.Integration.Server.csproj" />
   </ItemGroup>
 
   <ItemGroup>

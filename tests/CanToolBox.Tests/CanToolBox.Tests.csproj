@@ -39,6 +39,7 @@
     <ProjectReference Include="..\..\src\CanToolBox.App\CanToolBox.App.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Cli\CanToolBox.Cli.csproj" />
     <ProjectReference Include="..\..\src\CanToolBox.Integration\CanToolBox.Integration.csproj" />
+    <ProjectReference Include="..\..\src\CanToolBox.Integration.Server\CanToolBox.Integration.Server.csproj" />
   </ItemGroup>
 
 </Project>

@@ -182,6 +182,14 @@ internal static class Cli
             XcpCommands.Options,
             XcpCommands.RunAsync,
             "cantoolbox xcp --device virtual:demo --a2l samples\\demo-xcp.a2l --read IdleSpeedTarget --write IdleSpeedTarget=900 --measure EngineSpeed,CoolantTemp --duration 5s"),
+        new("serve", string.Empty, "Serve the integration API on this PC: HTTP and WebSocket at /api/v1, MCP at /mcp, socketcand if asked",
+            [.. ServeCommands.ServeOptions, Dbc],
+            ServeCommands.ServeAsync,
+            "cantoolbox serve --device virtual:demo --dbc samples\\demo.dbc --permission transmit"),
+        new("mcp", string.Empty, "Be an MCP server on stdin and stdout, for Claude Code or Claude Desktop to start",
+            [.. ServeCommands.McpOptions, Dbc],
+            c => ServeCommands.McpAsync(c, Console.OpenStandardInput(), Console.OpenStandardOutput()),
+            "claude mcp add cantoolbox -- cantoolbox mcp --device virtual:demo --dbc samples\\demo.dbc"),
     ];
 
     /// <param name="network">The virtual buses to use (tests give their own).</param>

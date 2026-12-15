@@ -48,27 +48,18 @@ public sealed class HeadlessHost : IToolBoxHost
     private static readonly HashSet<byte> ControlServices = [0x10, 0x27, 0x28, 0x29, 0x2C, 0x2F, 0x31, 0x83, 0x84, 0x85, 0x86, 0x87];
 
     private readonly HeadlessHostOptions _options;
-    private readonly IReadOnlyList<IBusAdapter> _adapters;
-    private readonly bool _ownsAdapters;
-    private readonly FrameDispatcher _dispatcher = new();
-    private readonly TraceBuffer _trace;
-    private readonly MessageStatistics _stats = new();
-    private readonly BusLoadMeter _load = new();
-    private readonly BusHealthMonitor _health = new();
-    private readonly DbcSet _dbc = new();
+    private readonly ToolBoxBackend _backend;
+    private readonly HashSet<string> _ownerDevices = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly object _lock = new();
-    private readonly SortedDictionary<int, OpenChannel> _channels = [];
     private readonly ConcurrentDictionary<SignalKey, SignalValueDto> _signals = new();
     private readonly SortedDictionary<int, XcpEntry> _xcp = [];
     private readonly SortedDictionary<int, ScriptEntry> _scripts = [];
     private readonly RateLimit _frameLimit;
     private readonly RateLimit _requestLimit;
-    private readonly Timer _tick;
     private readonly Sink _sink;
     private FrameSubscriber[] _frameSubscribers = [];
     private SignalSubscriber[] _signalSubscribers = [];
-    private IReadOnlyDictionary<int, double> _lastLoad = new Dictionary<int, double>();
     private RecordingEntry? _recording;
     private int _nextXcp = 1;
     private int _nextScript = 1;
@@ -76,20 +67,36 @@ public sealed class HeadlessHost : IToolBoxHost
 
     /// <param name="adapters">The adapters to use; all of them (<see cref="DeviceCatalog.CreateAll"/>) when null, and then the host disposes them.</param>
     public HeadlessHost(HeadlessHostOptions? options = null, IReadOnlyList<IBusAdapter>? adapters = null)
+        : this(options, new HeadlessBackend(adapters, (options ?? new HeadlessHostOptions()).TraceCapacity))
     {
+    }
+
+    /// <summary>A host on <paramref name="backend"/>'s channels, trace and databases; it disposes the backend.</summary>
+    public HeadlessHost(HeadlessHostOptions? options, ToolBoxBackend backend)
+    {
+        ArgumentNullException.ThrowIfNull(backend);
         _options = options ?? new HeadlessHostOptions();
-        _ownsAdapters = adapters is null;
-        _adapters = adapters ?? DeviceCatalog.CreateAll();
-        _trace = new TraceBuffer(Math.Max(1000, _options.TraceCapacity));
+        _backend = backend;
         _frameLimit = new RateLimit(_options.MaxFramesPerSecond);
         _requestLimit = new RateLimit(_options.MaxRequestsPerSecond);
         _sink = new Sink(this);
         _dispatcher.AddSink(_sink);
         _dbc.Changed += (_, _) => _signals.Clear();
-        _tick = new Timer(_ => Tick(), null, 1000, 1000);
     }
 
     public ToolBoxPermission Permission => _options.Permission;
+
+    private IReadOnlyList<IBusAdapter> _adapters => _backend.Adapters;
+
+    private FrameDispatcher _dispatcher => _backend.Dispatcher;
+
+    private TraceBuffer _trace => _backend.Trace;
+
+    private MessageStatistics _stats => _backend.Statistics;
+
+    private BusHealthMonitor _health => _backend.Health;
+
+    private DbcSet _dbc => _backend.Databases;
 
     /// <summary>The signal databases: callers that start the host (the CLI's <c>--dbc</c>) may add to it directly.</summary>
     public DbcSet Databases => _dbc;
@@ -154,13 +161,28 @@ public sealed class HeadlessHost : IToolBoxHost
 
     public Task<IReadOnlyList<ChannelDto>> ListChannelsAsync(CancellationToken cancellationToken = default)
     {
-        lock (_lock) return Task.FromResult<IReadOnlyList<ChannelDto>>(_channels.Values.Select(ToDto).ToList());
+        return Task.FromResult<IReadOnlyList<ChannelDto>>(_backend.Channels.Select(ToDto).ToList());
     }
 
-    public async Task<ChannelDto> OpenChannelAsync(OpenChannelRequest request, CancellationToken cancellationToken = default)
+    public Task<ChannelDto> OpenChannelAsync(OpenChannelRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         Require(ToolBoxPermission.Control, "open a channel");
+        return OpenCoreAsync(request, owner: false, cancellationToken);
+    }
+
+    /// <summary>
+    /// Opens a channel for whoever started the host (<c>cantoolbox serve --device …</c>): no permission or allow-list
+    /// check, and the device is allowed to clients from then on.
+    /// </summary>
+    public Task<ChannelDto> OpenAsOwnerAsync(OpenChannelRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return OpenCoreAsync(request, owner: true, cancellationToken);
+    }
+
+    private async Task<ChannelDto> OpenCoreAsync(OpenChannelRequest request, bool owner, CancellationToken cancellationToken)
+    {
         if (string.IsNullOrWhiteSpace(request.Device)) throw Bad("Give the device to open.");
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -168,30 +190,25 @@ public sealed class HeadlessHost : IToolBoxHost
             ThrowIfDisposed();
             FoundDevice found = await DeviceCatalog.FindAsync(request.Device.Trim(), _adapters, request.PlaybackSpeed, cancellationToken).ConfigureAwait(false);
             string spec = DeviceCatalog.Spec(found.Device);
-            if (!IsAllowed(request.Device.Trim()) && !IsAllowed(spec))
+            if (owner)
+            {
+                lock (_ownerDevices) _ownerDevices.Add(spec);
+            }
+            else if (!IsAllowed(request.Device.Trim()) && !IsAllowed(spec) && !_backend.AllowsDevice(spec))
             {
                 throw new ToolBoxException(ToolBoxErrorKind.Forbidden, $"{found.Device.DisplayName} ({spec}) is not on the list of devices clients may open.");
             }
 
-            lock (_lock)
+            if (_backend.Channels.FirstOrDefault(c => c.Spec == spec && !found.Device.AdapterId.Equals("virtual", StringComparison.OrdinalIgnoreCase)) is { } open)
             {
-                if (_channels.Values.FirstOrDefault(c => c.Spec == spec && !found.Device.AdapterId.Equals("virtual", StringComparison.OrdinalIgnoreCase)) is { } open)
-                {
-                    throw new ToolBoxException(ToolBoxErrorKind.Conflict, $"{found.Device.DisplayName} is already open as channel {open.Number}.");
-                }
+                throw new ToolBoxException(ToolBoxErrorKind.Conflict, $"{found.Device.DisplayName} is already open as channel {open.Number}.");
             }
 
-            int number = 1;
-            lock (_lock)
-            {
-                while (_channels.ContainsKey(number)) number++;
-            }
-
-            BusConfig config = DeviceCatalog.Config(found.Device, number, request.Bitrate, request.Fd, request.DataBitrate, request.ListenOnly, found.Options);
-            IBusChannel bus;
+            BusConfig config = DeviceCatalog.Config(found.Device, 0, request.Bitrate, request.Fd, request.DataBitrate, request.ListenOnly, found.Options);
+            BackendChannel channel;
             try
             {
-                bus = await found.Adapter.OpenAsync(found.Device, config, cancellationToken).ConfigureAwait(false);
+                channel = await _backend.OpenAsync(found, config, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException and not ToolBoxException)
             {
@@ -199,17 +216,9 @@ public sealed class HeadlessHost : IToolBoxHost
                 throw new ToolBoxException(ToolBoxErrorKind.Failed, $"Cannot open {found.Device.DisplayName}: {ex.Message}", ex);
             }
 
-            var channel = new OpenChannel(number, spec, bus);
-            int data = config.FdEnabled ? config.DataBitrate : config.NominalBitrate;
-            _health.SetBitrates(number, config.NominalBitrate, data);
-            _load.SetBitrates(number, config.NominalBitrate, data);
-            _health.UpdateStatus(number, bus.Status);
-            channel.OnStatus = (_, status) => _health.UpdateStatus(number, status);
-            bus.StatusChanged += channel.OnStatus;
-            lock (_lock) _channels.Add(number, channel);
-            _dispatcher.Attach(bus);
-            Report("open channel", $"{number}: {spec} at {config.NominalBitrate.ToString(CultureInfo.InvariantCulture)}{(config.FdEnabled ? "/" + config.DataBitrate.ToString(CultureInfo.InvariantCulture) : string.Empty)}");
-            lock (_lock) return ToDto(channel);
+            BusConfig opened = channel.Bus.Config;
+            Report("open channel", $"{channel.Number}: {spec} at {opened.NominalBitrate.ToString(CultureInfo.InvariantCulture)}{(opened.FdEnabled ? "/" + opened.DataBitrate.ToString(CultureInfo.InvariantCulture) : string.Empty)}");
+            return ToDto(channel);
         }
         finally
         {
@@ -223,7 +232,7 @@ public sealed class HeadlessHost : IToolBoxHost
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            OpenChannel open = Channel(channel);
+            BackendChannel open = Channel(channel);
             await CloseAsync(open).ConfigureAwait(false);
             Report("close channel", $"{channel}: {open.Spec}");
         }
@@ -256,7 +265,7 @@ public sealed class HeadlessHost : IToolBoxHost
             parsed.Add(frame);
         }
 
-        OpenChannel open = SendableChannel(channel);
+        BackendChannel open = SendableChannel(channel);
         if (!_frameLimit.TryTake(parsed.Count))
         {
             throw new ToolBoxException(ToolBoxErrorKind.TooManyRequests, $"More than {_options.MaxFramesPerSecond} frames a second.");
@@ -370,7 +379,7 @@ public sealed class HeadlessHost : IToolBoxHost
         DbcDatabase db;
         try
         {
-            db = await Task.Run(() => DatabaseFile.Load(path), cancellationToken).ConfigureAwait(false);
+            db = await _backend.LoadDatabaseAsync(path, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or InvalidDataException or OverflowException or NotSupportedException)
         {
@@ -378,17 +387,15 @@ public sealed class HeadlessHost : IToolBoxHost
             throw Bad($"Cannot load {path}: {ex.Message}");
         }
 
-        _dbc.Add(db);
         Report("load database", path);
         return ToDto(db);
     }
 
-    public Task UnloadDatabasesAsync(CancellationToken cancellationToken = default)
+    public async Task UnloadDatabasesAsync(CancellationToken cancellationToken = default)
     {
         Require(ToolBoxPermission.Control, "unload the databases");
-        _dbc.Clear();
+        await _backend.ClearDatabasesAsync().ConfigureAwait(false);
         Report("unload databases", string.Empty);
-        return Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<MessageInfoDto>> ListMessagesAsync(string? search = null, CancellationToken cancellationToken = default)
@@ -459,7 +466,7 @@ public sealed class HeadlessHost : IToolBoxHost
         }
 
         CanFrame frame = m.ToFrame(m.Encode(values));
-        OpenChannel open = SendableChannel(channel);
+        BackendChannel open = SendableChannel(channel);
         if (!_frameLimit.TryTake(1)) throw new ToolBoxException(ToolBoxErrorKind.TooManyRequests, $"More than {_options.MaxFramesPerSecond} frames a second.");
         try
         {
@@ -577,7 +584,7 @@ public sealed class HeadlessHost : IToolBoxHost
         }
 
         Require(ControlServices.Contains(service) ? ToolBoxPermission.Control : ToolBoxPermission.Transmit, Uds.ServiceName(service));
-        OpenChannel open = SendableChannel(request.Channel);
+        BackendChannel open = SendableChannel(request.Channel);
         TakeRequest();
         var options = new IsoTpOptions
         {
@@ -623,7 +630,7 @@ public sealed class HeadlessHost : IToolBoxHost
     public async Task<IReadOnlyList<ObdValueDto>> ReadObdAsync(int channel, byte pid, CancellationToken cancellationToken = default)
     {
         Require(ToolBoxPermission.Transmit, "read an OBD-II PID");
-        OpenChannel open = SendableChannel(channel);
+        BackendChannel open = SendableChannel(channel);
         TakeRequest();
         using var obd = new ObdClient((f, ct) => open.Bus.SendAsync(f with { Channel = open.Number }, ct));
         _dispatcher.AddSink(obd, open.Number);
@@ -657,7 +664,7 @@ public sealed class HeadlessHost : IToolBoxHost
         if (string.IsNullOrWhiteSpace(request.A2l)) throw Bad("Give the A2L file.");
         if (!File.Exists(request.A2l)) throw new ToolBoxException(ToolBoxErrorKind.NotFound, $"The file {request.A2l} does not exist.");
         if ((request.CommandId is null) != (request.ResponseId is null)) throw Bad("Give both the command and the response ID, or neither.");
-        OpenChannel open = SendableChannel(request.Channel);
+        BackendChannel open = SendableChannel(request.Channel);
         A2lFile a2l;
         try
         {
@@ -816,7 +823,7 @@ public sealed class HeadlessHost : IToolBoxHost
             name = request.Name ?? "script";
         }
 
-        OpenChannel? open = request.Channel is { } ch ? Channel(ch) : null;
+        BackendChannel? open = request.Channel is { } ch ? Channel(ch) : null;
         var host = new ScriptHost(open?.Bus, _dbc);
         var runner = new ScriptRunner(name, host);
         ScriptEntry entry;
@@ -872,15 +879,12 @@ public sealed class HeadlessHost : IToolBoxHost
             _gate.Release();
         }
 
-        await _tick.DisposeAsync().ConfigureAwait(false);
         ScriptEntry[] scripts;
         XcpEntry[] xcp;
-        OpenChannel[] channels;
         lock (_lock)
         {
             scripts = [.. _scripts.Values];
             xcp = [.. _xcp.Values];
-            channels = [.. _channels.Values];
             _xcp.Clear();
             foreach (FrameSubscriber s in _frameSubscribers) s.Subscription.Complete();
             foreach (SignalSubscriber s in _signalSubscribers) s.Subscription.Complete();
@@ -896,9 +900,10 @@ public sealed class HeadlessHost : IToolBoxHost
 
         foreach (XcpEntry x in xcp) await CloseXcpCoreAsync(x).ConfigureAwait(false);
         if (_recording is { Running: true } r) await StopRecordingCoreAsync(r).ConfigureAwait(false);
-        foreach (OpenChannel c in channels) await CloseAsync(c).ConfigureAwait(false);
-        await _dispatcher.DisposeAsync().ConfigureAwait(false);
-        if (_ownsAdapters) await DeviceCatalog.DisposeAllAsync(_adapters).ConfigureAwait(false);
+        _dispatcher.RemoveSink(_sink);
+
+        // Without a window this closes the channels; in the app they stay the app's.
+        await _backend.DisposeAsync().ConfigureAwait(false);
         _gate.Dispose();
     }
 
@@ -923,6 +928,11 @@ public sealed class HeadlessHost : IToolBoxHost
 
     private bool IsAllowed(string spec)
     {
+        lock (_ownerDevices)
+        {
+            if (_ownerDevices.Contains(spec)) return true;
+        }
+
         foreach (string pattern in _options.AllowedDevices)
         {
             if (pattern == "*") return true;
@@ -942,24 +952,21 @@ public sealed class HeadlessHost : IToolBoxHost
     private void Report(string operation, string detail, bool ok = true) =>
         Activity?.Invoke(this, new ActivityDto(DateTimeOffset.Now, _options.ClientName, operation, detail, ok));
 
-    private OpenChannel Channel(int number)
+    private BackendChannel Channel(int number)
     {
-        lock (_lock)
-        {
-            return _channels.TryGetValue(number, out OpenChannel? c)
-                ? c
-                : throw new ToolBoxException(ToolBoxErrorKind.NotFound, _channels.Count == 0 ? "No channel is open." : $"Channel {number} is not open. Open: {string.Join(", ", _channels.Keys)}.");
-        }
+        IReadOnlyList<BackendChannel> open = _backend.Channels;
+        return open.FirstOrDefault(c => c.Number == number)
+            ?? throw new ToolBoxException(ToolBoxErrorKind.NotFound, open.Count == 0 ? "No channel is open." : $"Channel {number} is not open. Open: {string.Join(", ", open.Select(c => c.Number))}.");
     }
 
-    private OpenChannel SendableChannel(int number)
+    private BackendChannel SendableChannel(int number)
     {
-        OpenChannel c = Channel(number);
+        BackendChannel c = Channel(number);
         if (c.Bus.Config.ListenOnly) throw new ToolBoxException(ToolBoxErrorKind.Conflict, $"Channel {number} is listen-only and cannot send.");
         return c;
     }
 
-    private static async Task Send(OpenChannel open, CanFrame frame, CancellationToken ct)
+    private static async Task Send(BackendChannel open, CanFrame frame, CancellationToken ct)
     {
         try
         {
@@ -975,7 +982,7 @@ public sealed class HeadlessHost : IToolBoxHost
         }
     }
 
-    private async Task CloseAsync(OpenChannel open)
+    private async Task CloseAsync(BackendChannel open)
     {
         // What uses the channel goes first.
         XcpEntry[] xcp;
@@ -989,20 +996,7 @@ public sealed class HeadlessHost : IToolBoxHost
 
         foreach (XcpEntry x in xcp) await CloseXcpCoreAsync(x).ConfigureAwait(false);
         foreach (ScriptEntry s in scripts) s.Runner.Stop();
-        open.Bus.StatusChanged -= open.OnStatus;
-        await _dispatcher.DetachAsync(open.Bus).ConfigureAwait(false);
-        try
-        {
-            await open.Bus.DisposeAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException)
-        {
-            // Closing a device that went away.
-        }
-
-        _health.EndChannel(open.Number);
-        _load.RemoveChannel(open.Number);
-        lock (_lock) _channels.Remove(open.Number);
+        await _backend.CloseAsync(open).ConfigureAwait(false);
     }
 
     private async Task CloseXcpCoreAsync(XcpEntry entry)
@@ -1027,14 +1021,6 @@ public sealed class HeadlessHost : IToolBoxHost
         _dispatcher.RemoveSink(r.Recorder);
         await r.Recorder.DisposeAsync().ConfigureAwait(false);
         r.Running = false;
-    }
-
-    private void Tick()
-    {
-        if (_disposed) return;
-        long now = HostClock.NowNs;
-        _lastLoad = _load.TakeLoad(now);
-        _health.Tick(now);
     }
 
     private static FrameFilter Filter(string? text)
@@ -1137,7 +1123,7 @@ public sealed class HeadlessHost : IToolBoxHost
         }
     }
 
-    private ChannelDto ToDto(OpenChannel c)
+    private ChannelDto ToDto(BackendChannel c)
     {
         BusConfig config = c.Bus.Config;
         BusStatus status = c.Bus.Status;
@@ -1153,7 +1139,7 @@ public sealed class HeadlessHost : IToolBoxHost
             status.State.ToString(),
             status.TransmitErrorCounter,
             status.ReceiveErrorCounter,
-            _lastLoad.TryGetValue(c.Number, out double load) ? load : null);
+            _backend.Load.TryGetValue(c.Number, out double load) ? load : null);
     }
 
     private static DatabaseDto ToDto(DbcDatabase db) => new(
@@ -1203,16 +1189,19 @@ public sealed class HeadlessHost : IToolBoxHost
 
         public void OnFrame(CanFrame frame)
         {
-            long seq;
-            lock (_traceLock)
+            long seq = -1;
+            if (host._backend.HostFeedsTrace)
             {
-                seq = host._trace.TotalCount;
-                host._trace.Add(frame);
+                lock (_traceLock)
+                {
+                    seq = host._trace.TotalCount;
+                    host._trace.Add(frame);
+                }
+
+                host._stats.OnFrame(frame);
+                host._health.OnFrame(frame);
             }
 
-            host._stats.OnFrame(frame);
-            host._load.OnFrame(frame);
-            host._health.OnFrame(frame);
             DbcMessage? m = frame.IsError || host._dbc.IsEmpty ? null : host._dbc.Find(frame);
             FrameSubscriber[] frames = host._frameSubscribers;
             if (frames.Length > 0)
@@ -1235,17 +1224,6 @@ public sealed class HeadlessHost : IToolBoxHost
                 }
             }
         }
-    }
-
-    private sealed class OpenChannel(int number, string spec, IBusChannel bus)
-    {
-        public int Number { get; } = number;
-
-        public string Spec { get; } = spec;
-
-        public IBusChannel Bus { get; } = bus;
-
-        public EventHandler<BusStatus>? OnStatus { get; set; }
     }
 
     private sealed record FrameSubscriber(FrameFilter Filter, Subscription<FrameDto> Subscription);

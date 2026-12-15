@@ -237,7 +237,7 @@ Tests to add: the App project has no tests at all (view models, settings, trace 
 - **F11, graphics panels.** A **Panels** tab of gauges (270° dial), numeric displays, bars and XY plots fed by the signal history. XY points pair each signal's newest value at every sample of either, over a chosen number of seconds (at most 4000 points). Ranges default to the DBC's, or to what the raw bits hold. The layout is saved to `panels.json` (set aside as `.bad` when it cannot be read).
 - **F13, XCP and CCP with A2L.** `A2l` reads ASAP2 files: a tokenizer (comments, quoted strings) and `/begin`/`/end` blocks, then MOD_COMMON byte order, COMPU_METHOD (IDENTICAL, LINEAR, RAT_FUNC, TAB_VERB with COMPU_VTAB), RECORD_LAYOUT FNC_VALUES, MEASUREMENT (ECU_ADDRESS, extension, ARRAY_SIZE/MATRIX_DIM, READ_WRITE, BYTE_ORDER), CHARACTERISTIC (VALUE, VAL_BLK, ASCII, CURVE/MAP with fixed or shared axes; others listed as unsupported), IF_DATA XCP (XCP_ON_CAN IDs and bitrate, EVENTs) and ASAP1B_CCP (TP_BLOB IDs and station, RASTERs). `XcpClient` and `CcpClient` share `CalibrationClientBase` (one command at a time, stale answers dropped, timeout, DAQ cycles assembled from ODTs). XCP: CONNECT (byte order and MAX_CTO/DTO from the ECU), SET_MTA + UPLOAD/DOWNLOAD, dynamic DAQ with absolute ODT numbers. CCP: CONNECT by station, SET_MTA + UPLOAD/DNLOAD, DAQ list 0. `CalibrationSession` reads and writes by name with conversions and limits (writes are read back) and measures by DAQ, falling back to polling when the ECU's DAQ cannot be used. `DemoXcpEcu` on the virtual demo bus answers both protocols over 256 bytes of simulated RAM, with a 10 ms and a 100 ms event; `samples/demo-xcp.a2l` describes it. **App:** an **XCP/CCP** tab (A2L, protocol, IDs, connect, read all, write per row, measure on an event or by polling, find). **CLI:** `cantoolbox xcp` (`--list`, `--read`, `--write`, `--measure`, `--event`, `--poll`, `--duration`, `--csv`, `--ccp`, `--cro`/`--dto`/`--station`). **Scripts:** `OpenXcpAsync(a2l, ccp)`.
 - 593 tests (27 new in `Phase15Tests.cs`): the J1939 catalog's names and layouts (no overlapping SPNs), DM1 text, decoding EEC1/TSC1/CCVS by PGN from any address, DBC precedence and conversion to DBC; panels (gauge values, ranges, XY pairing and window, the saved layout, a broken file); the demo A2L, a big-endian A2L with comments and an unsupported curve, DAQ packing, reading and writing every kind and DAQ over XCP and CCP, polling, timeouts and error codes, the CLI and a script against `virtual:demo`, and the XCP/CCP tab's view model over both protocols. The CLI was also run by hand. Not checked: the app's new tabs by hand, a real ECU or a real A2L (seed and key for XCP, block modes, static DAQ lists, word addressing, CAN FD XCP and timestamps are not done).
-## Phase 16 plan — Integration API and MCP server (planned 2026-12-13; step 1 done)
+## Phase 16 plan — Integration API and MCP server (planned 2026-12-13; steps 1–6 done 2026-12-14)
 
 **Goal.** Let other programs drive the tool box: test benches and CI (Python, LabVIEW, PowerShell, Jenkins), other CAN tools (python-can, SavvyCAN), and AI assistants (Claude Code, Claude Desktop) over the Model Context Protocol. One set of operations, three ways in:
 
@@ -340,14 +340,41 @@ Errors use RFC 9457 problem details: `400` for a mistake in the request, `403` w
 5. **socketcand server.** `< open >`, `< rawmode >`, `< send >`, frames, `< echo >`. Tests with our own `SocketcandChannel` as the client, then python-can by hand.
 6. **Docs and samples.** README section, `samples/api-demo.py` (requests + websockets), `samples/api-demo.ps1`, the MCP config lines, and PLAN results.
 
+**Results of steps 2–6 (2026-12-14):**
+
+- **Backend split.** `HeadlessHost` now runs over a `ToolBoxBackend`: `HeadlessBackend` owns its own adapters, dispatcher, trace, statistics, health and load; the app's backend wraps the window's. The host keeps the permissions, limits, subscriptions, UDS, XCP, scripts and the activity events.
+- **Step 2, HTTP API** (`CanToolBox.Integration.Server`): Kestrel on 127.0.0.1 and [::1], with a guard in front of everything:
+  - a loopback Host name, a loopback Origin when there is one, and the bearer token (or `access_token` on WebSockets);
+  - `GET /api/v1` alone answers without a token.
+
+  Errors are problem details, including malformed JSON. WebSocket streams send batches of up to 500 items every 50 ms, an empty one each quiet second, with the drop count. OpenAPI is at `/openapi/v1.json`, and `cantoolbox serve` runs it all.
+  - Tests use a real loopback socket rather than TestHost, since the guard checks real Host headers and WebSockets need one anyway.
+  - **Not done as planned:** the CLI's `record`, `run` and `test` commands keep their own code. They already share `DeviceCatalog`, `LogRecorder` and `ScriptRunner` with the host, and their triggers, splitting, test reports and exit codes go beyond what the host offers. Moving them would risk changing CLI output for no gain.
+- **Step 3, in the app:**
+  - The **Integration** tab has Start/Stop, port, permission, MCP and socketcand switches, the allowed devices, Copy token, New token and Copy Claude Code command, and the activity list. The status bar shows "API: n clients".
+  - The server starts with the app once started, until stopped. Settings live in `settings.json` under `Integration`. There is no separate Settings dialog, since the app keeps its settings in tabs.
+  - A channel a client opens appears in the Channel picker. A DBC a client loads decodes in the window but is not remembered in the settings.
+  - `MainViewModel` takes an optional folder for its settings, transmit list, panels and token, so tests never touch `%APPDATA%`.
+- **Step 4, MCP:**
+  - 24 tools with read-only, destructive and idempotent hints, plus resources `canbus://status` and `canbus://messages/{name}`. Results are text.
+  - Transports: streamable HTTP at `/mcp` (stateless, same token) and `cantoolbox mcp` on stdio.
+  - `--attach` was dropped: an assistant that wants the running app connects to its `/mcp` over HTTP instead.
+- **Step 5, socketcand:** `< hi >`, `< open canN >` (channel N+1), `< rawmode >`, frames, `< send >` and `< echo >`. Other modes are refused. A client's own sends are not echoed back to it. Tested with our `SocketcandChannel` through a second host.
+- **Step 6:** README section *Integration API, MCP and socketcand*, plus `samples/api-demo.py` (standard library, and python-can for the socketcand part) and `samples/api-demo.ps1` (works in Windows PowerShell 5.1). Both were run against `cantoolbox serve`.
+- 617/617 tests pass, 11 of them new. The Release build has no warnings.
+- **Still to check by hand:**
+  - the Integration tab in the running app;
+  - Claude Code against `/mcp`;
+  - python-can and SavvyCAN against the socketcand server.
+
 Effort: L for steps 1–3, M for step 4, S–M for step 5.
 
 ### Open questions
 
-- Should the app's API be allowed to open devices at all, or only use channels the user opened? The plan above uses an allow list.
-- Is port 47800 the default, and should the server start with the app when turned on?
+- Should the app's API be allowed to open devices at all, or only use channels the user opened? Done with an allow list (`virtual:*` by default) plus devices the user opened in this session.
+- Port 47800 is the default; once started, the server starts with the app until stopped.
 - Is version 1 local only? Serving the LAN would need TLS and a real login, and is left out of version 1.
-- Should the headless `cantoolbox serve` and `cantoolbox mcp` share the app's settings and token, or have their own?
+- Should the headless `cantoolbox serve` and `cantoolbox mcp` share the app's settings and token, or have their own? For now `serve` uses the same token file by default (`--token-file` to change it) and takes its other settings from the command line; `cantoolbox mcp` needs no token.
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.

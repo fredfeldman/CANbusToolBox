@@ -20,6 +20,9 @@ public sealed class AppSettings
     /// <summary>The Recording tab: triggers and file splitting.</summary>
     public RecordingSettings Recording { get; set; } = new();
 
+    /// <summary>The Integration tab: the API server.</summary>
+    public IntegrationSettings Integration { get; set; } = new();
+
     /// <summary>Where these settings are kept.</summary>
     [JsonIgnore]
     public string StorePath => _path;
@@ -52,6 +55,10 @@ public sealed class AppSettings
         // "DbcFiles": null in the file, or null entries in a list.
         settings.DbcFiles = settings.DbcFiles?.Where(s => !string.IsNullOrWhiteSpace(s)).ToList() ?? [];
         settings.Recording ??= new RecordingSettings();
+        settings.Integration ??= new IntegrationSettings();
+        settings.Integration.AllowedDevices = settings.Integration.AllowedDevices?.Where(s => !string.IsNullOrWhiteSpace(s)).ToList() ?? [];
+        if (settings.Integration.Port is < 1 or > 65535) settings.Integration.Port = IntegrationSettings.DefaultPort;
+        if (settings.Integration.SocketcandPort is < 1 or > 65535) settings.Integration.SocketcandPort = null;
         settings.NetworkBridges = settings.NetworkBridges?.Where(s => !string.IsNullOrWhiteSpace(s)).ToList() ?? [];
         return settings;
     }
@@ -89,4 +96,25 @@ public sealed class RecordingSettings
     public string SplitMegabytes { get; set; } = string.Empty;
 
     public string SplitMinutes { get; set; } = string.Empty;
+}
+
+/// <summary>The integration API: off until the user starts it, and then started with the app until they stop it.</summary>
+public sealed class IntegrationSettings
+{
+    public const int DefaultPort = 47800;
+
+    public bool Enabled { get; set; }
+
+    public int Port { get; set; } = DefaultPort;
+
+    /// <summary>Observe, Transmit or Control.</summary>
+    public string Permission { get; set; } = "Transmit";
+
+    public bool Mcp { get; set; } = true;
+
+    /// <summary>The socketcand server's port, or null for none.</summary>
+    public int? SocketcandPort { get; set; }
+
+    /// <summary>Devices clients may open themselves, besides the ones the user opened.</summary>
+    public List<string> AllowedDevices { get; set; } = ["virtual:*"];
 }

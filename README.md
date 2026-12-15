@@ -221,6 +221,8 @@ cantoolbox doip 192.168.0.10 --target 1001 "10 03" "22 F1 90" "19 02 FF"
 cantoolbox doip-gateway --verbose
 cantoolbox doip-gateway --device pcan:usb1 --bitrate 500k --route 1001=7E0:7E8 --address 0.0.0.0
 cantoolbox xcp --device virtual:demo --a2l samples\demo-xcp.a2l --read IdleSpeedTarget --write IdleSpeedTarget=900 --measure EngineSpeed,CoolantTemp --duration 10s --csv daq.csv
+cantoolbox serve --device virtual:demo --dbc samples\demo.dbc --socketcand-port 29536
+cantoolbox mcp --device virtual:demo --dbc samples\demo.dbc
 ```
 
 | Command | What it does |
@@ -238,6 +240,8 @@ cantoolbox xcp --device virtual:demo --a2l samples\demo-xcp.a2l --read IdleSpeed
 | `doip HOST [REQUEST …]` | Connects to a DoIP entity (`host` or `host:port`), activates routing (`--tester`, default 0E80; `--activation`) and sends each request (hex) to `--target` (default: the entity itself), printing the answers. Exit code 1 after a negative answer or a timeout, 3 when the connection or routing is refused |
 | `doip-gateway` | Runs a DoIP gateway until `--duration` or Ctrl+C: the demo ECU behind it, or a real bus with `--device` and one `--route LOGICAL=REQ:RESP` per ECU (normal addressing). Listens on 127.0.0.1:13400 unless `--address` and `--port` say otherwise |
 | `xcp` | Measurement and calibration with `--a2l`: `--list` what the A2L has, `--read NAME`, `--write NAME=VALUE` (`V,V,…` for a block, curve or map; text for ASCII or a value-table entry), `--measure A,B` by DAQ on `--event` (or `--poll 100ms`) until `--duration` or Ctrl+C, with `--csv`. XCP on CAN, or `--ccp`; the CAN IDs come from the A2L or `--cro`/`--dto`/`--station`. Exit code 1 when a read or write is refused |
+| `serve` | Serves the integration API (HTTP, WebSocket and MCP, and socketcand with `--socketcand-port`) on 127.0.0.1 until `--duration` or Ctrl+C; see *Integration API* |
+| `mcp` | The MCP server on stdin and stdout, for AI assistants that start it themselves; see *Integration API* |
 
 `--device` takes `adapter:id` from `devices` (`virtual:demo`, `slcan:COM5`, `pcan:…`), part of a device's name, a `socketcand://host/can0` or `cannelloni://host` URL, or a log file, which then plays as the bus (`--playback-speed 0` for as fast as possible). The bus options are `--bitrate` (500k by default, 19.2k on LIN), `--fd`, `--data-bitrate` and `--listen-only`. `run`, `test` and `record` load DBC and LDF files with `--dbc`, given once per file; `run` and `test` record the bus with `--log FILE`. `cantoolbox COMMAND --help` lists every option.
 
@@ -323,6 +327,88 @@ Type a URL in the **Network bridge** box on the toolbar and press **Add**; it th
 
 The bitrate is set on the Linux side; the bridge cannot change it.
 
+## Integration API, MCP and socketcand
+
+Other programs on the same PC can use the tool box while it runs: scripts in Python or PowerShell, test benches, AI assistants and other CAN tools. In the app, open the **Integration** tab and press **Start**; it then starts with the app until you press **Stop**, and the status bar shows how many clients are connected. Without the window, `cantoolbox serve` does the same with its own channels.
+
+- **HTTP and WebSocket** at `http://127.0.0.1:47800/api/v1`. `GET /openapi/v1.json` describes every call.
+- **MCP** at `http://127.0.0.1:47800/mcp`, for AI assistants such as Claude.
+- **socketcand** on a port of your choice (29536 is usual): python-can, SavvyCAN and other socketcand clients see channel 1 as `can0`, channel 2 as `can1` and so on. Classic CAN in raw mode.
+
+Only this PC can connect: the server listens on 127.0.0.1 and [::1] only, refuses requests for other host names and from web pages on other sites, and wants a token. The token is made the first time and kept in `%APPDATA%\CANbusToolBox\api-token` (**Copy token** in the tab; **New token** replaces it). Send it as `Authorization: Bearer TOKEN`, or as `?access_token=TOKEN` on a WebSocket. socketcand has no token, so it is off unless you turn it on.
+
+What clients may do is set in the tab (`--permission` on the command line):
+
+| Permission | Clients may |
+|---|---|
+| Observe | Read: status, devices, channels, frames, per-ID traffic, signal values, databases, bus health, recordings |
+| Transmit (default) | Also send frames and messages, read-only UDS requests and OBD-II, XCP reads |
+| Control | Also open and close channels, load databases, record, run scripts, XCP writes, and UDS session, security access and routine requests |
+
+Clients may open only the devices on the allowed list (`virtual:*` unless you change it; `--allow` on the command line) and those you opened yourself. Requests that reset, erase or program an ECU (UDS 11, 14, 2E, 34–38, 3D) are never sent through the API. Clients together may send up to 1000 frames and 50 requests a second. The **Integration** tab lists what clients did.
+
+```powershell
+$h = @{ Authorization = "Bearer $(Get-Content $env:APPDATA\CANbusToolBox\api-token)" }
+Invoke-RestMethod http://127.0.0.1:47800/api/v1/status -Headers $h
+Invoke-RestMethod "http://127.0.0.1:47800/api/v1/signals?names=EngineSpeed" -Headers $h
+Invoke-RestMethod http://127.0.0.1:47800/api/v1/channels/1/frames -Method Post -Headers $h -ContentType application/json -Body '{"frame":"123#1122"}'
+```
+
+| Call | What it does |
+|---|---|
+| `GET status`, `devices`, `channels` | What is open and what could be |
+| `POST channels` `{"device":"pcan:usb1","bitrate":500000}`, `DELETE channels/{ch}` | Opens or closes a channel |
+| `POST channels/{ch}/frames` `{"frames":["123#11","18FF0001#0102"]}` | Sends frames, in send box syntax |
+| `POST channels/{ch}/messages/{name}` `{"signals":{"State":"Running"}}` | Sends a message encoded from signal values |
+| `GET frames?since=SEQ&filter=0C0&limit=500` | Frames from the trace; pass the last `seq` back as `since` for the next ones |
+| `GET traffic`, `GET signals?names=A,B`, `POST decode` | Per-ID statistics, latest signal values, decoding a frame |
+| `GET/POST/DELETE databases`, `GET databases/messages?search=` | Signal databases |
+| `POST uds`, `POST channels/{ch}/obd/{pid}` | UDS requests and OBD-II PIDs |
+| `GET/POST/DELETE recording`, `GET health/{ch}` | Recording to a file; bus health |
+| `POST xcp`, `GET/PUT xcp/{s}/values/{name}` | XCP and CCP with an A2L file |
+| `POST scripts`, `GET/DELETE scripts/{id}` | Runs a script, reads its output, stops it |
+| WebSocket `stream/frames?filter=`, `stream/signals?names=` | Live frames or signal values, in batches every 50 ms |
+
+Errors come back as [problem details](https://www.rfc-editor.org/rfc/rfc9457) with the usual status codes (400 a mistake in the request, 403 not allowed, 404 no such channel, 409 not now, 429 too fast, 504 no answer from the ECU). `samples/api-demo.py` and `samples/api-demo.ps1` try the main calls.
+
+### MCP for AI assistants
+
+The MCP server offers the same operations as tools: `get_status`, `get_recent_frames`, `get_message_stats`, `get_signal_values`, `decode_frame`, `describe_message`, `j1939_lookup`, `bus_health`, `summarize_log`, `send_frames`, `send_message`, `uds_request`, `obd_read`, `xcp_read`, `run_script` and more. Tools that only read are marked as such, so an assistant can ask you before any that act on the bus. To add the running app or `serve` to Claude Code (the tab's **Copy Claude Code command** copies this line with the token in it):
+
+```powershell
+claude mcp add --transport http cantoolbox http://127.0.0.1:47800/mcp --header "Authorization: Bearer TOKEN"
+```
+
+Assistants that start their MCP servers themselves run `cantoolbox mcp`, which talks MCP on stdin and stdout with its own channels and no token:
+
+```powershell
+claude mcp add cantoolbox -- cantoolbox mcp --device virtual:demo --dbc C:\path\to\demo.dbc
+```
+
+For Claude Desktop, in `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "cantoolbox": {
+      "command": "C:\\path\\to\\cantoolbox.exe",
+      "args": ["mcp", "--device", "virtual:demo", "--dbc", "C:\\path\\to\\demo.dbc", "--permission", "observe"]
+    }
+  }
+}
+```
+
+### socketcand clients
+
+```python
+import can
+with can.Bus(interface="socketcand", host="127.0.0.1", port=29536, channel="can0") as bus:
+    print(bus.recv(timeout=2))
+    bus.send(can.Message(arbitration_id=0x123, data=[1, 2], is_extended_id=False))
+```
+
+In SavvyCAN, add a connection of type socketcand to 127.0.0.1 on the same port. Frames a client sends are sent on the channel with the API's permission rules (they need Transmit) and are not sent back to that client.
+
 ## Supported hardware
 
 | Adapter | How it is found | Notes |
@@ -357,10 +443,12 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.Diagnostics` | ISO-TP, DoIP (client, discovery and gateway), UDS client and flashing (HEX/S-record/binary firmware), OBD-II client, J1939 node and DM1/DM2, A2L reader, XCP and CCP masters, seed-key plug-ins, the demo ECU and the demo XCP/CCP ECU, CANopen master, EDS reader and demo node |
 | `src/CanToolBox.Scripting` | C# script runner (Roslyn), script API with test blocks and checks, JUnit and HTML test reports, script library and examples |
 | `src/CanToolBox.Logging` | Log readers and writers (BLF, MF4, ASC, TRC, CSV, candump), recorder with triggers and file splitting, signal export, log playback device |
+| `src/CanToolBox.Integration` | The operations the integration API offers, with permissions and limits, over the app's channels or channels of its own |
+| `src/CanToolBox.Integration.Server` | The HTTP, WebSocket, MCP and socketcand servers and the access token |
 | `src/CanToolBox.App` | WPF user interface |
-| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate, health, doip-discover, doip and doip-gateway |
+| `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate, health, doip-discover, doip, doip-gateway, xcp, serve and mcp |
 | `tests/CanToolBox.Tests` | xUnit tests |
-| `samples` | `demo.dbc` for the demo device (`demo.arxml`, `demo.kcd` and `demo.sym` hold the same), `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo |
+| `samples` | `demo.dbc` for the demo device (`demo.arxml`, `demo.kcd` and `demo.sym` hold the same), `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo, `api-demo.py` and `api-demo.ps1` for the integration API |
 
 ## Send box syntax
 

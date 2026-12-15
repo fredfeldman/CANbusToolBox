@@ -14,6 +14,7 @@
     <ProjectReference Include="..\CanToolBox.Scripting\CanToolBox.Scripting.csproj" />
     <ProjectReference Include="..\CanToolBox.Diagnostics\CanToolBox.Diagnostics.csproj" />
     <ProjectReference Include="..\CanToolBox.Integration\CanToolBox.Integration.csproj" />
+    <ProjectReference Include="..\CanToolBox.Integration.Server\CanToolBox.Integration.Server.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Virtual\CanToolBox.Adapters.Virtual.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.Slcan\CanToolBox.Adapters.Slcan.csproj" />
     <ProjectReference Include="..\CanToolBox.Adapters.GsUsb\CanToolBox.Adapters.GsUsb.csproj" />

@@ -87,7 +87,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private readonly SignalHistory _history;
     private readonly Dictionary<SignalSeries, SignalRow> _signalRows = [];
     private readonly List<CanFrame> _historyScratch = [];
-    private readonly AppSettings _settings = AppSettings.Load();
+    private readonly AppSettings _settings;
     private readonly CanOpenViewModel _canOpen;
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private volatile string[] _bridges;
@@ -116,10 +116,15 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     private long _rateWindowStartCount;
     private long _lastStatsRefreshNs;
     private string _loadText = string.Empty;
+    private IReadOnlyDictionary<int, double> _lastLoad = new Dictionary<int, double>();
     private string _rateText = string.Empty;
 
-    public MainViewModel(IFileDialogs dialogs)
+    /// <param name="storeFolder">
+    /// Where the settings, transmit list, panels and API token are kept; %APPDATA%\CANbusToolBox when null. Tests pass a folder of their own.
+    /// </param>
+    public MainViewModel(IFileDialogs dialogs, string? storeFolder = null)
     {
+        _settings = AppSettings.Load(storeFolder is null ? null : Path.Combine(storeFolder, "settings.json"));
         _dialogs = dialogs;
 
         // The adapter lists devices on a worker thread: it gets a copy of the list, never the list the UI edits.
@@ -142,12 +147,13 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         ReplaySpeed = ReplaySpeeds[1];
         PlotWindow = PlotWindows[1];
         _history = new SignalHistory(_dbc);
-        Panels = new Panels.PanelsViewModel(_history, _dbc, text => StatusText = text);
+        Panels = new Panels.PanelsViewModel(_history, _dbc, text => StatusText = text, storeFolder is null ? null : Path.Combine(storeFolder, "panels.json"));
         _dbc.Changed += (_, _) => OnDbcChanged();
         Recording = new RecordingViewModel(_settings.Recording, _dbc);
         // The tabs and the transmit list work on the active channel.
-        Transmit = new TransmitViewModel(() => ActiveChannel?.Channel, text => StatusText = text, _dbc);
+        Transmit = new TransmitViewModel(() => ActiveChannel?.Channel, text => StatusText = text, _dbc, storeFolder is null ? null : Path.Combine(storeFolder, "transmit.json"));
         Scripts = new ScriptsViewModel(() => ActiveChannel?.Channel, _dbc, _dispatcher, text => StatusText = text);
+        Api = new Api.ApiViewModel(_settings.Integration, () => new AppBackend(this), _settings.Save, text => StatusText = text, storeFolder is null ? null : Path.Combine(storeFolder, "api-token"));
         Diagnostics = new DiagnosticsViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
         Health = new HealthViewModel(_health,
             () => SelectedDevice is { } d && _adapters.FirstOrDefault(a => a.Id == d.AdapterId) is { } a ? (a, d) : null,
@@ -298,6 +304,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     /// <summary>The Scripts tab.</summary>
     public ScriptsViewModel Scripts { get; }
+
+    /// <summary>The Integration tab: the HTTP, MCP and socketcand server.</summary>
+    public Api.ApiViewModel Api { get; }
 
     /// <summary>The DBC files in use.</summary>
     public DbcSet Dbc => _dbc;
@@ -560,6 +569,8 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (File.Exists(path) || J1939Database.IsName(path)) await LoadDbcAsync(path, remember: false);
         }
+
+        await Api.StartIfEnabledAsync();
     }
 
     /// <summary>Adds the built-in J1939 parameter groups after the loaded files, so a J1939 DBC still wins.</summary>
@@ -815,21 +826,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
                 return;
             }
 
-            if (_traceFromFile) ClearAll(); // a loaded log has its own time base; live frames would not line up with it
-            var open = new OpenChannel(channel, device, config);
-            _shownChannels.Add(config.Channel);
-            if (!IsConnected)
-            {
-                _timeBaseNs = HostClock.NowNs; // the first channel starts the clock; later ones share it
-                _playbackFinishedShown = false;
-            }
-
-            _load.SetBitrates(config.Channel, config.NominalBitrate, config.FdEnabled ? config.DataBitrate : config.NominalBitrate);
-            WatchHealth(channel, config);
-            _dispatcher.Attach(channel);
-            OpenChannels.Add(open);
-            ChannelsChanged();
-            ActiveChannel = open;
+            Adopt(channel, device, config, makeActive: true);
             StatusText = channel is LogPlaybackChannel playback
                 ? $"Playing {Path.GetFileName(playback.Path)} at {ReplaySpeed.Label}{(ReplayLoop ? ", looping" : string.Empty)}"
                 : $"{(OpenChannels.Count > 1 ? $"Channel {config.Channel}" : "Connected")}: {device.DisplayName}, {OpenChannel.Describe(config)}";
@@ -848,6 +845,36 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _connecting = null;
             connecting.TrySetResult();
         }
+    }
+
+    /// <summary>Takes a channel just opened into the trace, health, load and the channel list.</summary>
+    private OpenChannel Adopt(IBusChannel channel, DeviceInfo device, BusConfig config, bool makeActive)
+    {
+        if (_traceFromFile) ClearAll(); // a loaded log has its own time base; live frames would not line up with it
+        var open = new OpenChannel(channel, device, config);
+        _shownChannels.Add(config.Channel);
+        if (!IsConnected)
+        {
+            _timeBaseNs = HostClock.NowNs; // the first channel starts the clock; later ones share it
+            _playbackFinishedShown = false;
+        }
+
+        _load.SetBitrates(config.Channel, config.NominalBitrate, config.FdEnabled ? config.DataBitrate : config.NominalBitrate);
+        WatchHealth(channel, config);
+        _dispatcher.Attach(channel);
+        OpenChannels.Add(open);
+        ChannelsChanged();
+        if (makeActive)
+        {
+            ActiveChannel = open;
+            _userDevices[Integration.DeviceCatalog.Spec(device)] = true; // the user opened it: API clients may open it too
+        }
+        else if (ActiveChannel is null)
+        {
+            ActiveChannel = open;
+        }
+
+        return open;
     }
 
     private static async Task DisposeQuietlyAsync(IBusChannel channel)
@@ -910,6 +937,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// <summary>Brings the connected state and the commands up to date after a channel opened or closed.</summary>
     private void ChannelsChanged()
     {
+        _channelSnapshot = [.. OpenChannels];
         IsConnected = OpenChannels.Count > 0;
         OnPropertyChanged(nameof(HasSeveralChannels));
         ConnectCommand.NotifyCanExecuteChanged();
@@ -1172,6 +1200,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         _disposed = true;
         _timer.Stop();
         _filterDelay.Stop();
+        await StepAsync("integration API", Api.ShutdownAsync);
         Step("transmit list", Transmit.Shutdown);
         Step("scripts", Scripts.Shutdown);
         Step("diagnostics", Diagnostics.Shutdown);
@@ -1337,6 +1366,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         long now = HostClock.NowNs;
         if (!_readingLog) FeedHistory();
         Scripts.Refresh();
+        Api.Refresh();
         Diagnostics.Refresh();
         _canOpen.Refresh();
         Calibration.Refresh();
@@ -1374,7 +1404,9 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             _lastSecondNs = now;
             _rateWindowStartCount = total;
             _rateText = string.Create(CultureInfo.InvariantCulture, $"{rate:N0}/s");
-            _loadText = LoadText(_load.TakeLoad(now));
+            IReadOnlyDictionary<int, double> load = _load.TakeLoad(now);
+            _lastLoad = load;
+            _loadText = LoadText(load);
             UpdateCounters();
             if (!_traceFromFile) _health.Tick(now);
             Health.Refresh(_timeBaseNs);
