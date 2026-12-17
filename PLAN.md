@@ -1,6 +1,6 @@
 # CANbus Tool Box — Plan
 
-Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; Phase 8 (F1 several channels, F2 signal export) done 2026-12-05; Phase 9 (F5, F6, F17: reverse engineering) done 2026-12-06; next the open Phase 7 points and the rest of the feature backlog.
+Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; phases 8–16 done 2026-12-05 to 2026-12-14; 0.2.0 released 2026-12-16. Next the open Phase 7 points and the rest of the feature backlog.
 
 ## Decisions so far
 
