@@ -144,8 +144,11 @@ internal sealed class DemoEcuBench : IAsyncDisposable
         return sink;
     }
 
-    /// <summary>A UDS client for the demo ECU. The answer window is longer than the 1 s default: slow CI runners have missed it.</summary>
-    public UdsClient Uds() => new(Add(new IsoTpChannel(new() { TxId = DemoEcu.RequestId, RxId = DemoEcu.ResponseId }, Send))) { ResponseTimeout = TimeSpan.FromSeconds(5) };
+    /// <summary>
+    /// A UDS client for the demo ECU. The answer window and the wait for each consecutive frame are longer than the
+    /// 1 s defaults: slow CI runners have missed both.
+    /// </summary>
+    public UdsClient Uds() => new(Add(new IsoTpChannel(new() { TxId = DemoEcu.RequestId, RxId = DemoEcu.ResponseId, Timeout = TimeSpan.FromSeconds(5) }, Send))) { ResponseTimeout = TimeSpan.FromSeconds(5) };
 
     public async ValueTask DisposeAsync()
     {
