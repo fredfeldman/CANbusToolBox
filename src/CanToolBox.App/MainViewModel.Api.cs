@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows.Threading;
 using CanToolBox.Core;
 using CanToolBox.Dbc;
+using CanToolBox.Diagnostics;
 using CanToolBox.Integration;
 using CanToolBox.Logging;
 
@@ -34,6 +35,8 @@ public sealed partial class MainViewModel
         public override BusHealthMonitor Health => vm._health;
 
         public override DbcSet Databases => vm._dbc;
+
+        public override DiagnosticDatabase DiagnosticNames => vm.Diagnostics.Database;
 
         // The window's own sinks fill the trace, statistics and health.
         public override bool HostFeedsTrace => false;

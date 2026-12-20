@@ -165,6 +165,7 @@ Every(10, () =>
 | `OpenUds(0x7E0, 0x7E8, log: true)` | A UDS client: `await uds.ReadDataAsync(0xF190)`, `StartSessionAsync(3)`, `UnlockAsync(1, SeedKey("Demo"))`, `ReadDtcsAsync()`, `RoutineAsync(…)`, `DownloadAsync(address, bytes)`, `UploadAsync(address, size)`, `RequestAsync(Bytes("22 F1 90"))`. `log: true` prints every exchange |
 | `OpenIsoTp(0x7E0, 0x7E8)` | A bare ISO-TP connection: `await tp.SendAsync(bytes)`, `await tp.ReceiveAsync(TimeSpan.FromSeconds(1))`. Also takes `IsoTpOptions` for block size, STmin, FD, padding |
 | `OpenObd()` | An OBD-II client: `ReadVinAsync()`, `ReadPidAsync(0x0C)`, `ReadDtcsAsync(3)` |
+| `LoadDiagnostics("engine.diag")` | Names from a `.diag` file: `names.Decode(0x0100, data)[0].Value`, `names.DtcText(dtc.Code)`, `names.Encode(0x0100, "812.5")` |
 | `SeedKey("name")`, `LoadFirmware(path)`, `new UdsFlasher(uds).FlashAsync(image, options)` | Seed→key algorithms by name, firmware files, and the whole flash sequence |
 | `Hex(bytes)`, `Bytes("22 F1 90")` | Bytes to and from hex text |
 
@@ -216,6 +217,7 @@ cantoolbox test samples\demo-tests.csx --device virtual:demo --dbc samples\demo.
 cantoolbox detect-bitrate --device pcan:usb1
 cantoolbox health trace.blf --bitrate 250k --errors 20 --csv health.csv
 cantoolbox health --device virtual:demo --duration 1m --fail-on-errors
+cantoolbox uds --device virtual:demo --names samples\demo-ecu.diag --read "Engine speed" --read F190 --dtcs
 cantoolbox doip-discover
 cantoolbox doip 192.168.0.10 --target 1001 "10 03" "22 F1 90" "19 02 FF"
 cantoolbox doip-gateway --verbose
@@ -237,7 +239,8 @@ cantoolbox mcp --device virtual:demo --dbc samples\demo.dbc
 | `detect-bitrate` | Finds the bus's bitrate by listening (listen-only) at each standard rate; `--rates 500k,250k` tries only those, `--listen` sets the time per rate, `--all` tries every rate. Exit code 1 when no rate fits |
 | `health [LOG]` | Bus health of a log, or of a live bus with `--device` until `--duration` or Ctrl+C: error frames by type and position, load, error counters and states. `--errors N` lists the last N error frames, `--csv` writes the one-second history, `--fail-on-errors` exits with 1 after any error frame, error-passive or bus-off |
 | `doip-discover` | Vehicle identification over UDP 13400: every network's broadcast and this PC, or `--address` only; `--vin` asks for one VIN. Prints each entity's logical address, VIN, EID, status and power mode. Exit code 1 when none answers |
-| `doip HOST [REQUEST …]` | Connects to a DoIP entity (`host` or `host:port`), activates routing (`--tester`, default 0E80; `--activation`) and sends each request (hex) to `--target` (default: the entity itself), printing the answers. Exit code 1 after a negative answer or a timeout, 3 when the connection or routing is refused |
+| `uds [REQUEST …]` | Sends UDS requests (hex) to an ECU over ISO-TP (`--tx`, `--rx`: 7E0 and 7E8 by default), then reads each `--read DID` and, with `--dtcs`, the trouble codes. `--names FILE` decodes the answers with a `.diag` file and lets `--read` take names. Exit code 1 after a negative answer or a timeout |
+| `doip HOST [REQUEST …]` | Connects to a DoIP entity (`host` or `host:port`), activates routing (`--tester`, default 0E80; `--activation`) and sends each request (hex) to `--target` (default: the entity itself), printing the answers; `--names`, `--read` and `--dtcs` work as for `uds`. Exit code 1 after a negative answer or a timeout, 3 when the connection or routing is refused |
 | `doip-gateway` | Runs a DoIP gateway until `--duration` or Ctrl+C: the demo ECU behind it, or a real bus with `--device` and one `--route LOGICAL=REQ:RESP` per ECU (normal addressing). Listens on 127.0.0.1:13400 unless `--address` and `--port` say otherwise |
 | `xcp` | Measurement and calibration with `--a2l`: `--list` what the A2L has, `--read NAME`, `--write NAME=VALUE` (`V,V,…` for a block, curve or map; text for ASCII or a value-table entry), `--measure A,B` by DAQ on `--event` (or `--poll 100ms`) until `--duration` or Ctrl+C, with `--csv`. XCP on CAN, or `--ccp`; the CAN IDs come from the A2L or `--cro`/`--dto`/`--station`. Exit code 1 when a read or write is refused |
 | `serve` | Serves the integration API (HTTP, WebSocket and MCP, and socketcand with `--socketcand-port`) on 127.0.0.1 until `--duration` or Ctrl+C; see *Integration API* |
@@ -251,11 +254,35 @@ Exit codes: 0 done (and every test passed), 1 a test or the script failed, 2 a m
 
 The **Diagnostics** tab talks to ECUs. Connect to **Virtual: demo traffic** to try it without a car: that device has a demo ECU that answers everything below.
 
-- **UDS over ISO-TP**: set the request and response IDs (7E0/7E8 by default; 29-bit and CAN FD if the channel has FD on). Then start a session, reset the ECU, unlock a security level, read one or more DIDs (`F190 F18C`), write a DID (hex bytes, or `"text"` in quotes), read and clear DTCs, start a routine and read its results, or send any request as hex bytes. **Tester present** keeps a session open by sending `3E 80` every 2 s. BS and STmin are what we ask the ECU for when it sends us long answers. **Addressing** is Normal (the CAN ID alone), Extended (every frame starts with the receiver's address: the ECU's going out, the tester's coming back, as BMW-style 6F1/6xx buses use) or Mixed (every frame starts with the same address extension both ways). The demo device's body controller uses extended addressing: request ID 6F1, response ID 640, ECU address 40, tester address F1.
+- **UDS over ISO-TP**: set the request and response IDs (7E0/7E8 by default; 29-bit and CAN FD if the channel has FD on). Then start a session, reset the ECU, unlock a security level, read one or more DIDs (`F190 F18C`), write a DID (hex bytes, `"text"` in quotes, or `=VALUE` by the loaded names), read and clear DTCs, start a routine and read its results, or send any request as hex bytes. **Tester present** keeps a session open by sending `3E 80` every 2 s. BS and STmin are what we ask the ECU for when it sends us long answers. **Addressing** is Normal (the CAN ID alone), Extended (every frame starts with the receiver's address: the ECU's going out, the tester's coming back, as BMW-style 6F1/6xx buses use) or Mixed (every frame starts with the same address extension both ways). The demo device's body controller uses extended addressing: request ID 6F1, response ID 640, ECU address 40, tester address F1.
+- **Names** for one ECU's data identifiers, trouble codes and routines come from a `.diag` text file (**Load…**, or `--names` on the command line); see *Diagnostic names* below.
 - **OBD-II**: the VIN, supported PIDs, one PID or all of them decoded, stored/pending/permanent DTCs, clearing them, and the freeze frame. Requests go to 7DF and every ECU that answers on 7E8–7EF is listed.
 - **J1939**: claim our address, ask every node for its address claim, request DM1/DM2 from one node or all (`FF`), and clear DM2 with DM3. The table on the right keeps each node's NAME and latest DM1. Trouble codes show the SPN's name from the built-in J1939 list, and the FMI's meaning.
 
 Every request and response is in the log at the bottom right, with negative responses spelled out.
+
+### Diagnostic names
+
+A `.diag` file is plain text that says what an ECU's data identifiers hold and what its trouble codes mean. With one loaded, the Diagnostics tab lists the identifiers by name, **Read all DIDs** reads every one, and answers show as `0100 Engine speed  812.5 rpm` and `P0301-00  Cylinder 1 misfire detected` instead of bytes. The app loads the file again at the next start; **✕** unloads it.
+
+```
+ecu "Demo engine ECU"
+did 0100 "Engine speed" u16 factor 0.25 unit "rpm"
+did F190 "VIN" ascii 17
+did 0300 "Variant coding"
+  field "Cruise control" u1 at 0.0 values 0="off" 1="on"
+  field "Language" u8 at 1 values 0="English" 1="German" 2="French"
+  field "Coding version" u16 le
+dtc P0301-00 "Cylinder 1 misfire detected"
+dtc U0100 "Lost communication with the engine controller"   # every failure type
+routine 0202 "Self test"
+```
+
+- **Types:** `u1`–`u64`, `s1`–`s64`, `f32`, `f64`, `ascii`, `bcd` and `hex` (these three with a number of bytes, or to the end of the record). Numbers are big-endian unless `le`, and the value is raw × `factor` + `offset`.
+- **Place:** fields follow one another. `at 2` starts one at byte 2; `at 2.3` puts its lowest bit at bit 3 of byte 2, where bit 0 is the least significant.
+- **Writing:** for an identifier with one value, type `=30.5`, `=on` or `=GARAGE0002` in the write box; the value is checked against the type's range. Identifiers with several values are written as bytes.
+
+A mistake in the file is reported with its line number. One file describes one ECU and one is loaded at a time. ODX and PDX files are not read. `samples/demo-ecu.diag` describes the demo ECU.
 
 ### UDS over DoIP
 
@@ -363,7 +390,7 @@ Invoke-RestMethod http://127.0.0.1:47800/api/v1/channels/1/frames -Method Post -
 | `GET frames?since=SEQ&filter=0C0&limit=500` | Frames from the trace; pass the last `seq` back as `since` for the next ones |
 | `GET traffic`, `GET signals?names=A,B`, `POST decode` | Per-ID statistics, latest signal values, decoding a frame |
 | `GET/POST/DELETE databases`, `GET databases/messages?search=` | Signal databases |
-| `POST uds`, `POST channels/{ch}/obd/{pid}` | UDS requests and OBD-II PIDs |
+| `POST uds`, `GET uds/names`, `POST channels/{ch}/obd/{pid}` | UDS requests, with `decoded` values when a `.diag` file is loaded (in the app, or `--names`); what that file names; OBD-II PIDs |
 | `GET/POST/DELETE recording`, `GET health/{ch}` | Recording to a file; bus health |
 | `POST xcp`, `GET/PUT xcp/{s}/values/{name}` | XCP and CCP with an A2L file |
 | `POST scripts`, `GET/DELETE scripts/{id}` | Runs a script, reads its output, stops it |
@@ -373,7 +400,7 @@ Errors come back as [problem details](https://www.rfc-editor.org/rfc/rfc9457) wi
 
 ### MCP for AI assistants
 
-The MCP server offers the same operations as tools: `get_status`, `get_recent_frames`, `get_message_stats`, `get_signal_values`, `decode_frame`, `describe_message`, `j1939_lookup`, `bus_health`, `summarize_log`, `send_frames`, `send_message`, `uds_request`, `obd_read`, `xcp_read`, `run_script` and more. Tools that only read are marked as such, so an assistant can ask you before any that act on the bus. To add the running app or `serve` to Claude Code (the tab's **Copy Claude Code command** copies this line with the token in it):
+The MCP server offers the same operations as tools: `get_status`, `get_recent_frames`, `get_message_stats`, `get_signal_values`, `decode_frame`, `describe_message`, `j1939_lookup`, `bus_health`, `summarize_log`, `send_frames`, `send_message`, `uds_request`, `list_diagnostic_names`, `obd_read`, `xcp_read`, `run_script` and more. Tools that only read are marked as such, so an assistant can ask you before any that act on the bus. To add the running app or `serve` to Claude Code (the tab's **Copy Claude Code command** copies this line with the token in it):
 
 ```powershell
 claude mcp add --transport http cantoolbox http://127.0.0.1:47800/mcp --header "Authorization: Bearer TOKEN"
@@ -448,7 +475,7 @@ The PEAK (PCAN and PLIN), Kvaser, Vector and gs_usb adapters have not yet been t
 | `src/CanToolBox.App` | WPF user interface |
 | `src/CanToolBox.Cli` | The `cantoolbox` command line: devices, record, convert, export, replay, run, test, detect-bitrate, health, doip-discover, doip, doip-gateway, xcp, serve and mcp |
 | `tests/CanToolBox.Tests` | xUnit tests |
-| `samples` | `demo.dbc` for the demo device (`demo.arxml`, `demo.kcd` and `demo.sym` hold the same), `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo, `api-demo.py` and `api-demo.ps1` for the integration API |
+| `samples` | `demo.dbc` for the demo device (`demo.arxml`, `demo.kcd` and `demo.sym` hold the same), `demo-ecu.diag` with names for its UDS data and trouble codes, `ctb-demo-io.eds` for its CANopen node, `ctb-demo.ldf` for the LIN demo, `api-demo.py` and `api-demo.ps1` for the integration API |
 
 ## Send box syntax
 

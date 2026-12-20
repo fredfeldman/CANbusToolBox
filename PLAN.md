@@ -1,6 +1,6 @@
 # CANbus Tool Box — Plan
 
-Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; phases 8–16 done 2026-12-05 to 2026-12-14; 0.2.0 released 2026-12-16. Next the open Phase 7 points and the rest of the feature backlog.
+Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; phases 8–16 done 2026-12-05 to 2026-12-14; 0.2.0 released 2026-12-16; Phase 17 (F15, diagnostic names) done 2026-12-20. Next the open Phase 7 points and the rest of the feature backlog.
 
 ## Decisions so far
 
@@ -375,6 +375,13 @@ Effort: L for steps 1–3, M for step 4, S–M for step 5.
 - Port 47800 is the default; once started, the server starts with the app until stopped.
 - Is version 1 local only? Serving the LAN would need TLS and a real login, and is left out of version 1.
 - Should the headless `cantoolbox serve` and `cantoolbox mcp` share the app's settings and token, or have their own? For now `serve` uses the same token file by default (`--token-file` to change it) and takes its other settings from the command line; `cantoolbox mcp` needs no token.
+## Phase 17 — diagnostic names (2026-12-20)
+
+- **F15, a DID/DTC text database.** `DiagnosticDatabase` (Diagnostics) reads `.diag` files: `did` lines with a type (u1–u64, s1–s64, f32, f64, ascii, bcd, hex), place, byte order, factor, offset, unit and value names, or `field` lines for several values; `dtc` lines with or without the failure type; `routine` lines. Chosen over ODX first because it can be written by hand from a service manual and diffed; an ODX importer can fill the same model later. It is immutable, and errors name the line.
+- **Where it is used.** The Diagnostics tab (names in the results, a list of the file's DIDs, Read all DIDs, writing `=VALUE` with a range check, the file kept in settings.json as `DiagnosticFile`), OBD-II codes, a new `cantoolbox uds` command and the same options on `doip`, `LoadDiagnostics` in scripts, `decoded` in the API's UDS answers, `GET uds/names`, and the MCP tool `list_diagnostic_names`.
+- Limits: one ECU per file and one file at a time; DIDs with several values are written as bytes; an answer to a request for several DIDs at once is not split; API clients cannot load a `.diag` file, only use the one loaded; no ODX/PDX; no freeze-frame or extended DTC data.
+- Tests are in `Phase17Tests.cs`: every type both ways, range checks, 20 kinds of mistake in a file, and the tab, the command line and the API against the demo ECU.
+
 ## Feature backlog (2026-12-05)
 
 Compared with CANalyzer/CANoe, PCAN-View/Explorer, CanKing, BUSMASTER, SavvyCAN, Vehicle Spy and can-utils; each was checked as missing in the code. Effort: S small, M medium, L large, XL very large.
@@ -402,13 +409,13 @@ High value, large effort:
 | F12 | ✓ (Phase 14) ARXML, KCD and SYM import | Many OEM projects ship ARXML only; PCAN users have SYM | L |
 | F13 | ✓ (Phase 15) XCP on CAN (and CCP) with A2L: DAQ measurement and calibration | The core of CANape, same users as flashing | XL |
 | F14 | ✓ (Phase 13) DoIP (ISO 13400): discovery, routing activation, UDS over TCP | Most cars since about 2018 flash over DoIP | M–L |
-| F15 | ODX/PDX, or a simpler DID/DTC text database | DIDs and DTCs by name instead of raw bytes | L |
+| F15 | ✓ (Phase 17) A DID/DTC text database; ODX/PDX import still open | DIDs and DTCs by name instead of raw bytes | L |
 | F16 | More adapters: Intrepid (icsneo), Ixxat (VCI), ZLG | Broader hardware | M each |
 | F17 | ✓ (Phase 9) Compare two logs: IDs and bits that differ | Key reverse-engineering workflow | M |
 
 Nice to have: NMEA 2000 and ISOBUS fast-packet with PGN names (M–L); fuzzing of frames and UDS requests (S–M); Python scripting or a python-can-compatible socket (L; the socket is planned in Phase 16); installer and auto-update from GitHub releases (S–M); crash reports, covered by item 5 above (S); dark theme and dockable panes (M); CANopen SDO block transfer, LSS, node guarding, PDO mapping writes, CANopen FD (M); localisation and a cross-platform or headless Linux build (XL).
 
-Suggested order after Phase 15: F15 (ODX/PDX or a DID/DTC text database) fits beside UDS and XCP; F16 adapters as hardware turns up. XCP follow-ups if real ECUs need them: seed and key, static DAQ lists, block transfer, CAN FD.
+Suggested order after Phase 17: F16 adapters as hardware turns up; ODX/PDX import into the Phase 17 model if real files turn up. XCP follow-ups if real ECUs need them: seed and key, static DAQ lists, block transfer, CAN FD.
 
 ## Notes on adapters
 

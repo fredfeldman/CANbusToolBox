@@ -192,6 +192,20 @@ public partial class MainWindow : Window, IFileDialogs
         };
         return dialog.ShowDialog(this) == true ? dialog.FileName : null;
     }
+
+    public string? PickDiagnosticsToOpen()
+    {
+        string samples = System.IO.Path.Combine(AppContext.BaseDirectory, "samples");
+        var dialog = new OpenFileDialog
+        {
+            Title = "Load names for DIDs, trouble codes and routines",
+            Filter = CanToolBox.Diagnostics.DiagnosticDatabase.DialogFilter,
+            CheckFileExists = true,
+            InitialDirectory = System.IO.Directory.Exists(samples) ? samples : string.Empty,
+        };
+        return dialog.ShowDialog(this) == true ? dialog.FileName : null;
+    }
+
     public string? PickDbcToSave(string suggestedName)
     {
         var dialog = new SaveFileDialog

@@ -583,6 +583,8 @@ public class DbcEditorFileChoiceTests
 
     public string? PickA2lToOpen() => null;
 
+        public string? PickDiagnosticsToOpen() => null;
+
         public string? PickFirmwareToOpen() => null;
 
         public string? PickBinaryToSave(string suggestedName) => null;

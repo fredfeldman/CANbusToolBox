@@ -65,9 +65,13 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     private DateTime _lastTesterPresent;
     private DoIpConnection? _doIp;
     private DemoDoIpGateway? _demoGateway;
+    private readonly Action<string?>? _databaseChosen;
+    private volatile DiagnosticDatabase _database = DiagnosticDatabase.Empty;
 
-    public DiagnosticsViewModel(Func<IBusChannel?> channel, FrameDispatcher dispatcher, Action<string> report, IFileDialogs dialogs)
+    /// <param name="databaseChosen">Told the path when the user loads a diagnostic file, and null when they unload it.</param>
+    public DiagnosticsViewModel(Func<IBusChannel?> channel, FrameDispatcher dispatcher, Action<string> report, IFileDialogs dialogs, Action<string?>? databaseChosen = null)
     {
+        _databaseChosen = databaseChosen;
         _channel = channel;
         _dispatcher = dispatcher;
         _report = report;
@@ -206,6 +210,24 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     [ObservableProperty]
     public partial string RawRequestText { get; set; } = "22 F1 90";
 
+    // Names for DIDs, trouble codes and routines.
+
+    /// <summary>The names loaded from a .diag file. Safe to read from any thread.</summary>
+    public DiagnosticDatabase Database => _database;
+
+    /// <summary>The loaded file's data identifiers, to pick one from.</summary>
+    public ObservableCollection<DiagnosticDid> KnownDids { get; } = [];
+
+    [ObservableProperty]
+    public partial DiagnosticDid? SelectedDid { get; set; }
+
+    [ObservableProperty]
+    [NotifyCanExecuteChangedFor(nameof(UnloadDatabaseCommand), nameof(ReadAllDidsCommand))]
+    public partial bool HasDatabase { get; set; }
+
+    [ObservableProperty]
+    public partial string DatabaseText { get; set; } = "No names loaded.";
+
     // Flashing.
     [ObservableProperty]
     public partial string FirmwarePath { get; set; } = string.Empty;
@@ -324,6 +346,8 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     /// <summary>UDS and flashing: they need the bus or a DoIP connection, as chosen.</summary>
     private bool CanRunUds() => !IsBusy && (UseDoIp ? IsDoIpConnected : IsConnected);
 
+    private bool CanReadAllDids() => CanRunUds() && KnownDids.Count > 0;
+
     private bool CanFlash() => CanRunUds() && Firmware is not null;
 
     private bool CanStop() => IsBusy;
@@ -353,7 +377,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         foreach (IRelayCommand c in new IRelayCommand[]
         {
-            StartSessionCommand, ResetCommand, UnlockCommand, ReadDidCommand, WriteDidCommand, ReadUdsDtcsCommand, ClearUdsDtcsCommand,
+            StartSessionCommand, ResetCommand, UnlockCommand, ReadDidCommand, ReadAllDidsCommand, WriteDidCommand, ReadUdsDtcsCommand, ClearUdsDtcsCommand,
             StartRoutineCommand, RoutineResultsCommand, SendRawCommand, ReadVinCommand, SupportedPidsCommand, ReadPidCommand,
             ReadAllPidsCommand, ReadObdDtcsCommand, ClearObdDtcsCommand, FreezeFrameCommand, ClaimAddressCommand,
             RequestAddressClaimsCommand, RequestDm1Command, RequestDm2Command, ClearDm2Command, FlashCommand, UploadCommand, StopCommand,
@@ -406,30 +430,96 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     });
 
     [RelayCommand(CanExecute = nameof(CanRunUds))]
-    private Task ReadDid() => RunUds("Read DID", async (uds, ct) =>
+    private Task ReadDid() => ReadDids("Read DID", () => ParseDids(DidText));
+
+    [RelayCommand(CanExecute = nameof(CanReadAllDids))]
+    private Task ReadAllDids() => ReadDids("Read all DIDs", () => [.. _database.Dids.Select(d => d.Id)]);
+
+    private Task ReadDids(string title, Func<IReadOnlyList<ushort>> dids) => RunUds(title, async (uds, ct) =>
     {
-        foreach (ushort did in ParseDids(DidText))
+        DiagnosticDatabase database = _database;
+        foreach (ushort did in dids())
         {
+            string name = database.DidTitle(did);
             try
             {
-                byte[] data = await uds.ReadDataAsync(did, ct);
-                string name = Uds.DataIdentifierName(did) is { } n ? $"{did:X4} {n}" : $"{did:X4}";
-                Result(name, UdsClient.AsText(data) is { } text ? $"\"{text}\"  ({UdsClient.Hex(data)})" : $"{UdsClient.Hex(data)}  ({data.Length} bytes)");
+                foreach (DiagnosticValue v in database.Decode(did, await uds.ReadDataAsync(did, ct))) Result(v.Name.Length > 0 ? $"{name} · {v.Name}" : name, v.Text);
             }
             catch (UdsNegativeResponseException ex)
             {
-                Result($"{did:X4}", ex.Message);
+                Result(name, ex.Message);
             }
         }
     });
+
+    /// <summary>Loads the names for the ECU's identifiers, trouble codes and routines. Says what is wrong and keeps the old ones when the file is bad.</summary>
+    public bool LoadDatabase(string path, bool remember = true)
+    {
+        DiagnosticDatabase database;
+        try
+        {
+            database = DiagnosticDatabase.Load(path);
+        }
+        catch (Exception ex) when (ex is IOException or FormatException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            _report($"Cannot load {Path.GetFileName(path)}: {ex.Message}");
+            Log("!", $"Cannot load {Path.GetFileName(path)}: {ex.Message}", true);
+            return false;
+        }
+
+        SetDatabase(database, $"{Path.GetFileName(path)}: {database}");
+        _report($"Loaded {DatabaseText}");
+        if (remember) _databaseChosen?.Invoke(path);
+        return true;
+    }
+
+    private void SetDatabase(DiagnosticDatabase database, string text)
+    {
+        _database = database;
+        SelectedDid = null;
+        KnownDids.Clear();
+        foreach (DiagnosticDid d in database.Dids) KnownDids.Add(d);
+        DatabaseText = text;
+        HasDatabase = !ReferenceEquals(database, DiagnosticDatabase.Empty);
+        ReadAllDidsCommand.NotifyCanExecuteChanged();
+    }
+
+    [RelayCommand]
+    private void BrowseDatabase()
+    {
+        if (_dialogs.PickDiagnosticsToOpen() is { } path) LoadDatabase(path);
+    }
+
+    [RelayCommand(CanExecute = nameof(HasDatabase))]
+    private void UnloadDatabase()
+    {
+        SetDatabase(DiagnosticDatabase.Empty, "No names loaded.");
+        _report("Diagnostic names unloaded");
+        _databaseChosen?.Invoke(null);
+    }
+
+    partial void OnSelectedDidChanged(DiagnosticDid? value)
+    {
+        if (value is not null) DidText = value.Id.ToString("X4", CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>What to write: "text" in quotes, =VALUE by the loaded names, or hex bytes.</summary>
+    private static byte[] ParseWriteData(DiagnosticDatabase database, ushort did, string text)
+    {
+        string t = text.Trim();
+        if (t.StartsWith('=')) return database.Encode(did, t[1..]);
+        byte[] data = t.StartsWith('"') ? Encoding.ASCII.GetBytes(t.Trim('"')) : UdsClient.ParseHex(t);
+        return data.Length > 0 ? data : throw new FormatException("Type what to write: hex bytes, \"text\", or =VALUE for an identifier in the loaded file.");
+    }
 
     [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task WriteDid() => RunUds("Write DID", async (uds, ct) =>
     {
         ushort did = ParseDids(DidText).Single();
-        byte[] data = WriteDataText.StartsWith('"') ? Encoding.ASCII.GetBytes(WriteDataText.Trim('"')) : UdsClient.ParseHex(WriteDataText);
+        DiagnosticDatabase database = _database;
+        byte[] data = ParseWriteData(database, did, WriteDataText);
         await uds.WriteDataAsync(did, data, ct);
-        Result($"{did:X4}", $"written: {UdsClient.Hex(data)}");
+        Result(database.DidTitle(did), $"written: {UdsClient.Hex(data)}");
     });
 
     [RelayCommand(CanExecute = nameof(CanRunUds))]
@@ -438,7 +528,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         (byte mask, IReadOnlyList<UdsDtc> dtcs) = await uds.ReadDtcsAsync(0xFF, ct);
         Result("Availability mask", $"0x{mask:X2}");
         if (dtcs.Count == 0) Result("DTCs", "none");
-        foreach (UdsDtc d in dtcs) Result(d.Name, $"status 0x{d.Status:X2}: {d.StatusText}");
+        foreach (DiagnosticValue v in dtcs.Select(_database.Describe)) Result(v.Name, v.Text);
     });
 
     [RelayCommand(CanExecute = nameof(CanRunUds))]
@@ -453,7 +543,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         ushort id = ParseDids(RoutineText).Single();
         byte[] status = await uds.RoutineAsync(1, id, null, ct);
-        Result($"Routine {id:X4}", "started" + (status.Length > 0 ? $", status {UdsClient.Hex(status)}" : string.Empty));
+        Result(RoutineTitle(id), "started" + (status.Length > 0 ? $", status {UdsClient.Hex(status)}" : string.Empty));
     });
 
     [RelayCommand(CanExecute = nameof(CanRunUds))]
@@ -461,8 +551,10 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
     {
         ushort id = ParseDids(RoutineText).Single();
         byte[] status = await uds.RoutineAsync(3, id, null, ct);
-        Result($"Routine {id:X4}", "results: " + (status.Length > 0 ? UdsClient.Hex(status) : "(none)"));
+        Result(RoutineTitle(id), "results: " + (status.Length > 0 ? UdsClient.Hex(status) : "(none)"));
     });
+
+    private string RoutineTitle(ushort id) => _database.RoutineName(id) is { } name ? $"Routine {id:X4} {name}" : $"Routine {id:X4}";
 
     [RelayCommand(CanExecute = nameof(CanRunUds))]
     private Task SendRaw() => RunUds("Request", async (uds, ct) =>
@@ -471,6 +563,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         if (request.Length == 0) throw new FormatException("Type the request as hex bytes, such as 22 F1 90.");
         byte[] response = await uds.RequestAsync(request, cancellationToken: ct);
         Result(Uds.ServiceName(request[0]), UdsClient.Hex(response));
+        foreach (DiagnosticValue v in _database.DescribeAnswer(request, response)) Result("  " + v.Name, v.Text);
     });
 
     // ---- Flashing -----------------------------------------------------------------------------
@@ -666,7 +759,7 @@ public sealed partial class DiagnosticsViewModel : ObservableObject
         byte mode = byte.Parse(SelectedObdDtcKind.AsSpan(0, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
         IReadOnlyList<(uint EcuId, string Dtc)> dtcs = await obd.ReadDtcsAsync(mode, ct);
         if (dtcs.Count == 0) Result(SelectedObdDtcKind, "none");
-        foreach ((uint ecu, string dtc) in dtcs) Result($"ECU {ecu:X3}", dtc);
+        foreach ((uint ecu, string dtc) in dtcs) Result($"ECU {ecu:X3}", _database.DtcText(dtc) is { } text ? $"{dtc}  {text}" : dtc);
     });
 
     [RelayCommand(CanExecute = nameof(CanRun))]

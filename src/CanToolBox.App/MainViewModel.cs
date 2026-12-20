@@ -154,7 +154,11 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
         Transmit = new TransmitViewModel(() => ActiveChannel?.Channel, text => StatusText = text, _dbc, storeFolder is null ? null : Path.Combine(storeFolder, "transmit.json"));
         Scripts = new ScriptsViewModel(() => ActiveChannel?.Channel, _dbc, _dispatcher, text => StatusText = text);
         Api = new Api.ApiViewModel(_settings.Integration, () => new AppBackend(this), _settings.Save, text => StatusText = text, storeFolder is null ? null : Path.Combine(storeFolder, "api-token"));
-        Diagnostics = new DiagnosticsViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs);
+        Diagnostics = new DiagnosticsViewModel(() => ActiveChannel?.Channel, _dispatcher, text => StatusText = text, dialogs, path =>
+        {
+            _settings.DiagnosticFile = path;
+            _settings.Save();
+        });
         Health = new HealthViewModel(_health,
             () => SelectedDevice is { } d && _adapters.FirstOrDefault(a => a.Id == d.AdapterId) is { } a ? (a, d) : null,
             IsOpen, rate => SelectedNominalBitrate = rate, busy => IsBusy = busy, text => StatusText = text, dialogs);
@@ -570,6 +574,7 @@ public sealed partial class MainViewModel : ObservableObject, IAsyncDisposable
             if (File.Exists(path) || J1939Database.IsName(path)) await LoadDbcAsync(path, remember: false);
         }
 
+        if (_settings.DiagnosticFile is { Length: > 0 } names && File.Exists(names)) Diagnostics.LoadDatabase(names, remember: false);
         await Api.StartIfEnabledAsync();
     }
 

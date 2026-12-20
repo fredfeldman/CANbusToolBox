@@ -1,0 +1,29 @@
+# Names for the demo ECU on "Virtual: demo traffic" (UDS on 7E0 -> 7E8).
+#
+# did ID "name" TYPE [at BYTE[.BIT]] [le] [factor X] [offset X] [unit "..."] [values N="..." ...]
+#   TYPE: u1-u64, s1-s64, f32, f64, ascii [bytes], bcd [bytes], hex [bytes]; big-endian unless "le"
+# An identifier with several values has a "field" line for each instead.
+
+ecu "Demo engine ECU"
+
+did 0100 "Engine speed" u16 factor 0.25 unit "rpm"
+did 0101 "Vehicle speed" u8 unit "km/h"
+did 0200 "Long record" hex
+did 0300 "Variant coding"
+  field "Cruise control" u1 at 0.0 values 0="off" 1="on"
+  field "Language" u8 at 1 values 0="English" 1="German" 2="French"
+  field "Coding version" u16 le
+did F186 "Active session" u8 values 1="Default" 2="Programming" 3="Extended"
+did F187 "Spare part number" ascii
+did F189 "Software version" ascii
+did F190 "VIN" ascii 17
+did F198 "Workshop code" ascii 10
+
+# A code without its failure type (P0301) stands for all of them.
+dtc P0301-00 "Cylinder 1 misfire detected"
+dtc U0100 "Lost communication with the engine controller"
+dtc C1234-00 "Wheel speed sensor, rear left: no signal"
+
+routine 0202 "Self test"
+routine FF00 "Erase memory"
+routine FF01 "Check programming dependencies"

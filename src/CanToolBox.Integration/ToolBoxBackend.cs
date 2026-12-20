@@ -1,5 +1,6 @@
 using CanToolBox.Core;
 using CanToolBox.Dbc;
+using CanToolBox.Diagnostics;
 
 namespace CanToolBox.Integration;
 
@@ -25,6 +26,9 @@ public abstract class ToolBoxBackend : IAsyncDisposable
     public abstract BusHealthMonitor Health { get; }
 
     public abstract DbcSet Databases { get; }
+
+    /// <summary>Names for data identifiers, trouble codes and routines; null to use the host's own.</summary>
+    public virtual DiagnosticDatabase? DiagnosticNames => null;
 
     /// <summary>
     /// True when the host must feed <see cref="Trace"/>, <see cref="Statistics"/> and <see cref="Health"/> itself;

@@ -3,6 +3,7 @@ using System.Reflection;
 using CanToolBox.Adapters.Virtual;
 using CanToolBox.Core;
 using CanToolBox.Dbc;
+using CanToolBox.Diagnostics;
 
 namespace CanToolBox.Cli;
 
@@ -41,6 +42,20 @@ internal sealed class CliContext(CliArgs args, TextWriter output, TextWriter err
         }
 
         return set;
+    }
+
+    /// <summary>The names for DIDs, trouble codes and routines given with --names.</summary>
+    public DiagnosticDatabase LoadNames()
+    {
+        if (Args.Get("names") is not { } path) return DiagnosticDatabase.Empty;
+        try
+        {
+            return DiagnosticDatabase.Load(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException or ArgumentException or NotSupportedException)
+        {
+            throw new CliException($"Cannot load {path}: {ex.Message}");
+        }
     }
 }
 
@@ -145,6 +160,10 @@ internal static class Cli
             ],
             HealthCommands.HealthAsync,
             "cantoolbox health trace.blf --bitrate 250k --errors 20"),
+        new("uds", "[REQUEST …]", "Send UDS requests (hex) to an ECU on CAN over ISO-TP; read data identifiers and trouble codes by name",
+            UdsCommands.Options,
+            UdsCommands.RunAsync,
+            "cantoolbox uds --device virtual:demo --names samples\\demo-ecu.diag --read \"Engine speed\" --read F190 --dtcs"),
         new("doip-discover", string.Empty, "Find DoIP entities (vehicles, gateways) on the network: vehicle identification over UDP",
             [
                 new("address", "IP", "Ask this address only, instead of every network's broadcast and this PC"),
@@ -160,7 +179,7 @@ internal static class Cli
                 new("tester", "ADDR", "Our logical address, hex (default 0E80)"),
                 new("activation", "TYPE", "Routing activation type, hex: 00 default, 01 WWH-OBD, E0 central security"),
                 new("port", "N", "TCP port, when not in HOST (default 13400)"),
-                new("timeout", "TIME", "How long to wait for each answer (default 2s)"),
+                .. UdsCommands.RequestOptions,
                 new("verbose", null, "Show every DoIP message"),
             ],
             DoIpCommands.RequestAsync,
@@ -183,11 +202,11 @@ internal static class Cli
             XcpCommands.RunAsync,
             "cantoolbox xcp --device virtual:demo --a2l samples\\demo-xcp.a2l --read IdleSpeedTarget --write IdleSpeedTarget=900 --measure EngineSpeed,CoolantTemp --duration 5s"),
         new("serve", string.Empty, "Serve the integration API on this PC: HTTP and WebSocket at /api/v1, MCP at /mcp, socketcand if asked",
-            [.. ServeCommands.ServeOptions, Dbc],
+            [.. ServeCommands.ServeOptions, Dbc, UdsCommands.Names],
             ServeCommands.ServeAsync,
             "cantoolbox serve --device virtual:demo --dbc samples\\demo.dbc --permission transmit"),
         new("mcp", string.Empty, "Be an MCP server on stdin and stdout, for Claude Code or Claude Desktop to start",
-            [.. ServeCommands.McpOptions, Dbc],
+            [.. ServeCommands.McpOptions, Dbc, UdsCommands.Names],
             c => ServeCommands.McpAsync(c, Console.OpenStandardInput(), Console.OpenStandardOutput()),
             "claude mcp add cantoolbox -- cantoolbox mcp --device virtual:demo --dbc samples\\demo.dbc"),
     ];

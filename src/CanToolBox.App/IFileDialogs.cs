@@ -18,6 +18,9 @@ public interface IFileDialogs
     /// <summary>Asks for an ASAM A2L file; null when cancelled.</summary>
     string? PickA2lToOpen();
 
+    /// <summary>Asks for a file with names for diagnostic data (.diag); null when cancelled.</summary>
+    string? PickDiagnosticsToOpen();
+
     /// <summary>Asks for a firmware file to flash (Intel HEX, S-record or binary); null when cancelled.</summary>
     string? PickFirmwareToOpen();
 

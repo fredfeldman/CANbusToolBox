@@ -17,6 +17,9 @@ public sealed class AppSettings
     /// <summary>Network bridges the user added, as socketcand:// or cannelloni:// URLs.</summary>
     public List<string> NetworkBridges { get; set; } = [];
 
+    /// <summary>The .diag file with names for DIDs and trouble codes to load at start, or null.</summary>
+    public string? DiagnosticFile { get; set; }
+
     /// <summary>The Recording tab: triggers and file splitting.</summary>
     public RecordingSettings Recording { get; set; } = new();
 

@@ -30,6 +30,9 @@ public sealed record HeadlessHostOptions
     /// <summary>Diagnostic and calibration requests a second; 0 for no limit.</summary>
     public int MaxRequestsPerSecond { get; init; } = 50;
 
+    /// <summary>Names for data identifiers, trouble codes and routines, when the backend has none of its own.</summary>
+    public DiagnosticDatabase DiagnosticNames { get; init; } = DiagnosticDatabase.Empty;
+
     /// <summary>Who the activity log names.</summary>
     public string ClientName { get; init; } = "client";
 }
@@ -97,6 +100,8 @@ public sealed class HeadlessHost : IToolBoxHost
     private BusHealthMonitor _health => _backend.Health;
 
     private DbcSet _dbc => _backend.Databases;
+
+    private DiagnosticDatabase _names => _backend.DiagnosticNames ?? _options.DiagnosticNames;
 
     /// <summary>The signal databases: callers that start the host (the CLI's <c>--dbc</c>) may add to it directly.</summary>
     public DbcSet Databases => _dbc;
@@ -563,6 +568,21 @@ public sealed class HeadlessHost : IToolBoxHost
 
     // ---------------------------------------------------------------- diagnostics
 
+    public Task<DiagnosticNamesDto> GetDiagnosticNamesAsync(CancellationToken cancellationToken = default)
+    {
+        DiagnosticDatabase names = _names;
+        return Task.FromResult(new DiagnosticNamesDto(
+            names.EcuName,
+            [.. names.Dids.Select(d => new DiagnosticDidDto(d.Id.ToString("X4", CultureInfo.InvariantCulture), d.Name, [.. d.Fields.Select(Field).Where(f => f.Length > 0)]))],
+            [
+                .. names.Dtcs.Select(d => new DiagnosticCodeDto(new UdsDtc(d.Key, 0).Name, d.Value)),
+                .. names.BaseDtcs.Select(d => new DiagnosticCodeDto(Obd.FormatDtc(d.Key), d.Value)),
+            ],
+            [.. names.Routines.Select(r => new DiagnosticCodeDto(r.Key.ToString("X4", CultureInfo.InvariantCulture), r.Value))]));
+
+        static string Field(DiagnosticField f) => f.Unit.Length == 0 ? f.Name : f.Name.Length == 0 ? f.Unit : $"{f.Name} ({f.Unit})";
+    }
+
     public async Task<UdsResultDto> UdsRequestAsync(UdsRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -604,12 +624,13 @@ public sealed class HeadlessHost : IToolBoxHost
             var uds = new UdsClient(iso) { ResponseTimeout = TimeSpan.FromMilliseconds(Math.Clamp(request.TimeoutMs, 50, 60_000)) };
             byte[] response = await uds.RequestAsync(bytes, cancellationToken: cancellationToken).ConfigureAwait(false);
             Report("uds", $"{open.Number}: {requestText} → {UdsClient.Hex(response.AsSpan(0, Math.Min(response.Length, 16)))}");
-            return new UdsResultDto(requestText, UdsClient.Hex(response), true, null, null, clock.Elapsed.TotalMilliseconds);
+            return new UdsResultDto(requestText, UdsClient.Hex(response), true, null, null, clock.Elapsed.TotalMilliseconds,
+                [.. _names.DescribeAnswer(bytes, response).Select(v => new DiagnosticValueDto(v.Name, v.Text, v.Value is { } n && double.IsFinite(n) ? n : null, v.Unit))]);
         }
         catch (UdsNegativeResponseException ex)
         {
             Report("uds", $"{open.Number}: {requestText} → {ex.Message}", ok: false);
-            return new UdsResultDto(requestText, null, false, ex.Message, ex.Code, clock.Elapsed.TotalMilliseconds);
+            return new UdsResultDto(requestText, null, false, ex.Message, ex.Code, clock.Elapsed.TotalMilliseconds, []);
         }
         catch (TimeoutException ex)
         {

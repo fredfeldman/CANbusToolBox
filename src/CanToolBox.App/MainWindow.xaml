@@ -1028,11 +1028,32 @@
                                                       AutomationProperties.Name="Seed-key algorithm" ToolTip="{Binding SeedKeyFolder, StringFormat='Plug-in DLLs are loaded from {0}'}" />
                                             <Button Content="Unlock" Command="{Binding UnlockCommand}" />
                                         </WrapPanel>
+                                        <DockPanel>
+                                            <TextBlock DockPanel.Dock="Left" Style="{StaticResource Label}" Text="Names" />
+                                            <Button DockPanel.Dock="Left" Content="Load…" Command="{Binding BrowseDatabaseCommand}" AutomationProperties.Name="Load diagnostic names"
+                                                    ToolTip="A .diag text file with names, units and scaling for this ECU's DIDs, and texts for its trouble codes and routines; samples\demo-ecu.diag describes the demo ECU" />
+                                            <Button DockPanel.Dock="Left" Content="✕" Command="{Binding UnloadDatabaseCommand}" AutomationProperties.Name="Unload diagnostic names" ToolTip="Unload the names" />
+                                            <TextBlock Margin="4,2" VerticalAlignment="Center" Foreground="Gray" TextTrimming="CharacterEllipsis" Text="{Binding DatabaseText}" ToolTip="{Binding DatabaseText}" />
+                                        </DockPanel>
+                                        <WrapPanel Visibility="{Binding HasDatabase, Converter={StaticResource BoolToVisibility}}">
+                                            <ComboBox Width="235" ItemsSource="{Binding KnownDids}" SelectedItem="{Binding SelectedDid}" AutomationProperties.Name="Data identifier by name"
+                                                      ToolTip="Pick an identifier to read or write it below">
+                                                <ComboBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock>
+                                                            <Run Text="{Binding Id, Mode=OneWay, StringFormat=X4}" />
+                                                            <Run Text="{Binding Name, Mode=OneWay}" />
+                                                        </TextBlock>
+                                                    </DataTemplate>
+                                                </ComboBox.ItemTemplate>
+                                            </ComboBox>
+                                            <Button Content="Read all DIDs" Command="{Binding ReadAllDidsCommand}" ToolTip="Read every identifier in the file" />
+                                        </WrapPanel>
                                         <WrapPanel>
                                             <TextBlock Style="{StaticResource Label}" Text="DID" />
                                             <TextBox Width="110" Text="{Binding DidText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Data identifiers" ToolTip="One or more, such as F190 F18C" />
                                             <Button Content="Read DID" Command="{Binding ReadDidCommand}" />
-                                            <TextBox Width="120" Text="{Binding WriteDataText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Write data" ToolTip="Hex bytes, or &quot;text&quot; in quotes" />
+                                            <TextBox Width="120" Text="{Binding WriteDataText, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="Write data" ToolTip="Hex bytes, &quot;text&quot; in quotes, or =VALUE (such as =30.5) for an identifier with one value in the loaded names" />
                                             <Button Content="Write DID" Command="{Binding WriteDidCommand}" />
                                         </WrapPanel>
                                         <WrapPanel>

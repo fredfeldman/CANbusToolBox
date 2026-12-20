@@ -100,6 +100,9 @@ public interface IToolBoxHost : IAsyncDisposable
 
     // ---- Diagnostics ----
 
+    /// <summary>The data identifiers, trouble codes and routines the loaded diagnostic file names.</summary>
+    Task<DiagnosticNamesDto> GetDiagnosticNamesAsync(CancellationToken cancellationToken = default);
+
     /// <summary>One UDS request and its answer. Transmit. A negative answer is a result, not an exception.</summary>
     Task<UdsResultDto> UdsRequestAsync(UdsRequest request, CancellationToken cancellationToken = default);
 

@@ -99,6 +99,9 @@ internal static class ApiEndpoints
         api.MapPost("/uds", (UdsRequest body, IToolBoxHost h, CancellationToken ct) => h.UdsRequestAsync(body, ct))
             .WithSummary("One UDS request over ISO-TP (Transmit; session and security services need Control; reset, DTC clearing, writes and flashing are refused)");
 
+        api.MapGet("/uds/names", (IToolBoxHost h, CancellationToken ct) => h.GetDiagnosticNamesAsync(ct))
+            .WithSummary("The data identifiers, trouble codes and routines the loaded .diag file names");
+
         api.MapGet("/xcp", (IToolBoxHost h, CancellationToken ct) => h.ListXcpAsync(ct))
             .WithSummary("The XCP and CCP sessions");
         api.MapPost("/xcp", (XcpOpenRequest body, IToolBoxHost h, CancellationToken ct) => h.OpenXcpAsync(body, ct))

@@ -1,6 +1,7 @@
 using System.Globalization;
 using CanToolBox.Core;
 using CanToolBox.Dbc;
+using CanToolBox.Diagnostics;
 using CanToolBox.Integration;
 using CanToolBox.Integration.Server;
 
@@ -108,7 +109,8 @@ internal static class ServeCommands
         };
         IReadOnlyList<string> allowed = c.Args.All("allow") is { Count: > 0 } a ? a : ["virtual:*"];
         DbcSet dbc = c.LoadDbc();
-        var host = new HeadlessHost(new HeadlessHostOptions { Permission = permission, AllowedDevices = allowed, ClientName = client }, c.Adapters);
+        DiagnosticDatabase names = c.LoadNames();
+        var host = new HeadlessHost(new HeadlessHostOptions { Permission = permission, AllowedDevices = allowed, ClientName = client, DiagnosticNames = names }, c.Adapters);
         try
         {
             foreach (DbcDatabase db in dbc.Databases) host.Databases.Add(db);

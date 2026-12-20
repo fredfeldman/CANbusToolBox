@@ -179,7 +179,20 @@ public sealed record UdsRequest(int Channel, string Request, uint TxId = 0x7E0, 
 
 /// <param name="Response">Hex bytes of the positive answer, or null.</param>
 /// <param name="Error">The negative answer or the transport problem, or null.</param>
-public sealed record UdsResultDto(string Request, string? Response, bool Positive, string? Error, byte? NegativeCode, double Ms);
+/// <param name="Decoded">What the answer says by the loaded diagnostic names: one DID's values, or the trouble codes.</param>
+public sealed record UdsResultDto(string Request, string? Response, bool Positive, string? Error, byte? NegativeCode, double Ms, IReadOnlyList<DiagnosticValueDto> Decoded);
+
+/// <summary>A decoded value: <c>0100 Engine speed</c>, <c>812.5 rpm</c>.</summary>
+public sealed record DiagnosticValueDto(string Name, string Text, double? Value, string Unit);
+
+/// <summary>A data identifier in the loaded diagnostic file, with the names and units of its values.</summary>
+public sealed record DiagnosticDidDto(string Did, string Name, IReadOnlyList<string> Fields);
+
+/// <summary>A trouble code or routine and its text.</summary>
+public sealed record DiagnosticCodeDto(string Code, string Text);
+
+/// <summary>What the loaded diagnostic file (<c>.diag</c>) names.</summary>
+public sealed record DiagnosticNamesDto(string Ecu, IReadOnlyList<DiagnosticDidDto> Dids, IReadOnlyList<DiagnosticCodeDto> Dtcs, IReadOnlyList<DiagnosticCodeDto> Routines);
 
 /// <summary>An OBD-II PID's value from one ECU.</summary>
 public sealed record ObdValueDto(string Ecu, string Pid, string Name, string Text, double? Value);

@@ -252,7 +252,26 @@ public sealed class McpTools(IToolBoxHost host)
     {
         uint tx = HexId(txId), rx = HexId(rxId);
         UdsResultDto r = await host.UdsRequestAsync(new Integration.UdsRequest(channel, request, tx, rx, tx > 0x7FF || rx > 0x7FF, TimeoutMs: timeoutMs), ct).ConfigureAwait(false);
-        return r.Positive ? Inv($"{r.Request} → {r.Response} ({r.Ms:0} ms){Ascii(r.Response)}") : $"{r.Request} → {r.Error}";
+        if (!r.Positive) return $"{r.Request} → {r.Error}";
+        return Inv($"{r.Request} → {r.Response} ({r.Ms:0} ms){(r.Decoded.Count == 0 ? Ascii(r.Response) : string.Empty)}") + string.Concat(r.Decoded.Select(v => $"\n  {v.Name} = {v.Text}"));
+    });
+
+    [McpServerTool(Name = "list_diagnostic_names", ReadOnly = true, Idempotent = true, OpenWorld = false)]
+    [Description("The ECU's data identifiers (DIDs), trouble codes and routines that the loaded .diag file names. Read a DID with uds_request 22 and its four digits.")]
+    public Task<string> ListDiagnosticNames([Description("Part of the name, or the code")] string? search = null, CancellationToken ct = default) => Run(async () =>
+    {
+        DiagnosticNamesDto names = await host.GetDiagnosticNamesAsync(ct).ConfigureAwait(false);
+        List<string> lines =
+        [
+            .. names.Dids.Select(d => $"DID {d.Did} {d.Name}{(d.Fields.Count > 0 ? $": {string.Join(", ", d.Fields)}" : string.Empty)}"),
+            .. names.Dtcs.Select(d => $"DTC {d.Code} {d.Text}"),
+            .. names.Routines.Select(r => $"Routine {r.Code} {r.Text}"),
+        ];
+        if (lines.Count == 0) return "No diagnostic names are loaded (a .diag file: the app's Diagnostics tab, or --names on the command line).";
+        if (!string.IsNullOrWhiteSpace(search)) lines = [.. lines.Where(l => l.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase))];
+        if (lines.Count == 0) return $"Nothing named like '{search}'.";
+        string more = lines.Count > MaxLines ? Inv($"\n… and {lines.Count - MaxLines} more; search to narrow it.") : string.Empty;
+        return (names.Ecu.Length > 0 ? names.Ecu + "\n" : string.Empty) + string.Join("\n", lines.Take(MaxLines)) + more;
     });
 
     [McpServerTool(Name = "obd_read", Destructive = false, OpenWorld = true)]

@@ -23,6 +23,7 @@
     <None Include="..\..\samples\demo.kcd" Link="samples\demo.kcd" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\demo.sym" Link="samples\demo.sym" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\demo-xcp.a2l" Link="samples\demo-xcp.a2l" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\samples\demo-ecu.diag" Link="samples\demo-ecu.diag" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\ctb-demo-io.eds" Link="samples\ctb-demo-io.eds" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\ctb-demo.ldf" Link="samples\ctb-demo.ldf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

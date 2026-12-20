@@ -205,6 +205,12 @@ public class ScriptApi
             ?? throw new KeyNotFoundException($"No seed→key algorithm is called '{name}'. There are: {string.Join("; ", all.Select(a => a.Name))}.");
     }
 
+    /// <summary>
+    /// Names for an ECU's data identifiers, trouble codes and routines: <c>var names = LoadDiagnostics("engine.diag");</c>
+    /// then <c>names.Decode(0x0100, await uds.ReadDataAsync(0x0100))[0].Value</c> or <c>names.DtcText(dtc.Code)</c>.
+    /// </summary>
+    public DiagnosticDatabase LoadDiagnostics(string path) => DiagnosticDatabase.Load(path);
+
     /// <summary>A firmware file (Intel HEX, S-record, or a binary placed at <paramref name="binaryAddress"/>) for <see cref="UdsFlasher"/>.</summary>
     public FirmwareImage LoadFirmware(string path, uint binaryAddress = 0) => FirmwareImage.Load(path, binaryAddress);
 

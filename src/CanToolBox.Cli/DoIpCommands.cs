@@ -66,23 +66,8 @@ internal static class DoIpCommands
     {
         (string host, int port) = ParseHost(c.Args.Value(0, "DoIP entity's address"));
         if (Port(c.Args) is int given) port = given;
-        List<byte[]> requests = [];
-        foreach (string text in c.Args.Values.Skip(1))
-        {
-            byte[] request;
-            try
-            {
-                request = UdsClient.ParseHex(text);
-            }
-            catch (FormatException ex)
-            {
-                throw new UsageException(ex.Message);
-            }
-
-            if (request.Length == 0) throw new UsageException("A request needs at least one byte, such as \"22 F1 90\".");
-            requests.Add(request);
-        }
-
+        DiagnosticDatabase names = c.LoadNames();
+        IReadOnlyList<byte[]> requests = UdsCommands.ParseRequests(c, names, c.Args.Values.Skip(1));
         var options = new DoIpConnectionOptions
         {
             Host = host,
@@ -113,30 +98,7 @@ internal static class DoIpCommands
 
             using DoIpChannel transport = connection.OpenChannel(target);
             var uds = new UdsClient(transport) { ResponseTimeout = timeout };
-            int failed = 0;
-            foreach (byte[] request in requests)
-            {
-                c.Out.WriteLine($"→ {DoIp.Address(target)}  {UdsClient.Hex(request)}   {Uds.ServiceName(request[0])}");
-                var clock = Stopwatch.StartNew();
-                try
-                {
-                    byte[] answer = await uds.RequestAsync(request, cancellationToken: c.Token);
-                    string text = request[0] == 0x22 && answer.Length > 3 && UdsClient.AsText(answer.AsSpan(3)) is { } s ? $"   \"{s}\"" : string.Empty;
-                    c.Out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"← {UdsClient.Hex(answer)}{text}   ({clock.Elapsed.TotalMilliseconds:0} ms)"));
-                }
-                catch (UdsNegativeResponseException ex)
-                {
-                    c.Out.WriteLine(string.Create(CultureInfo.InvariantCulture, $"← 7F {request[0]:X2} {ex.Code:X2}   negative: {Uds.NegativeResponseName(ex.Code)}   ({clock.Elapsed.TotalMilliseconds:0} ms)"));
-                    failed++;
-                }
-                catch (Exception ex) when (ex is TimeoutException or UdsTransportException)
-                {
-                    c.Out.WriteLine("! " + ex.Message);
-                    failed++;
-                    if (!connection.IsOpen) break;
-                }
-            }
-
+            int failed = await UdsCommands.SendAsync(c, uds, names, requests, DoIp.Address(target), () => connection.IsOpen);
             return failed == 0 ? Cli.Ok : Cli.Failed;
         }
     }
