@@ -7,7 +7,7 @@
     <Deterministic>true</Deterministic>
     <Company>CANbus Tool Box</Company>
     <Product>CANbus Tool Box</Product>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Copyright>Copyright © 2026 Fredric Feldman</Copyright>
     <Authors>Fredric Feldman</Authors>
     <PackageLicenseExpression>GPL-3.0-or-later</PackageLicenseExpression>

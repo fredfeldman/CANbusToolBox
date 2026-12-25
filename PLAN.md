@@ -1,6 +1,6 @@
 # CANbus Tool Box — Plan
 
-Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; phases 8–16 done 2026-12-05 to 2026-12-14; 0.2.0 released 2026-12-16; Phase 17 (F15, diagnostic names) done 2026-12-20. Next the open Phase 7 points and the rest of the feature backlog.
+Status: phases 0–6 done; 0.1.0 released 2026-12-04. Phase 7 (hardening, from the code review below) mostly done 2026-12-05; phases 8–16 done 2026-12-05 to 2026-12-14; 0.2.0 released 2026-12-16; Phase 17 (F15, diagnostic names) done 2026-12-20; 0.3.0 released 2026-12-25. Next the open Phase 7 points and the rest of the feature backlog.
 
 ## Decisions so far
 
@@ -123,7 +123,7 @@ A full read-through of every project after the 0.1.0 release, split into five ar
 **Phase 7 — Hardening** (do before more features and before the real-hardware tests)
 
 Status 2026-12-05: items 1–30 are done except the open points below; 398 tests (91 new, in `Phase7*Tests.cs`; the test project now references the app and targets net10.0-windows). Checked in the app: flashing the demo ECU and reading it back (identical, CRC 4F1F25F1), Tester present keeping the session open, the CANopen Stop button, no crash log, settings files untouched. Still open from this list:
-- Vendor values written from memory of the headers, to check against PLinApi.h and vxlapi.h before the first hardware test: PLIN `errRcvQueueEmpty = 3`, `TLINRcvMsg` default alignment (40 bytes), XL V4 receive queue 8192–524288 bytes, `XL_CAN_QUEUE_OVERFLOW = 0x100`, the XLchannelConfig busParams offsets and CANOPMODE values.
+- ✔ Vendor values first written from memory were checked on 2026-12-24 against copies of PEAK's PLinApi.h and Vector's vxlapi.h in a public repository (ecubus/EcuBus-Pro): every constant, structure layout and function signature in `PlinNative.cs` and `VectorNative.cs` matches, including the 40-byte `TLINRcvMsg`, the 8192–524288 byte XL V4 receive queue, `XL_CAN_QUEUE_OVERFLOW = 0x100` and the byte-packed XLchannelConfig offsets. Neither adapter has run against a real driver or device yet.
 - Item 25: gs_usb still reads with one outstanding 200 ms transfer (no overlapped reads); gs_usb has no device abstraction, so its channel code has no tests.
 - Item 26: Kvaser Classic timing still assumes a 16 MHz clock; Vector Classic still ignores user segments (no `xlCanSetChannelParams`).
 - Item 21: signal history has a 5-million-sample budget now; since Phase 8 it is also keyed by channel and signal.
@@ -380,6 +380,7 @@ Effort: L for steps 1–3, M for step 4, S–M for step 5.
 - **F15, a DID/DTC text database.** `DiagnosticDatabase` (Diagnostics) reads `.diag` files: `did` lines with a type (u1–u64, s1–s64, f32, f64, ascii, bcd, hex), place, byte order, factor, offset, unit and value names, or `field` lines for several values; `dtc` lines with or without the failure type; `routine` lines. Chosen over ODX first because it can be written by hand from a service manual and diffed; an ODX importer can fill the same model later. It is immutable, and errors name the line.
 - **Where it is used.** The Diagnostics tab (names in the results, a list of the file's DIDs, Read all DIDs, writing `=VALUE` with a range check, the file kept in settings.json as `DiagnosticFile`), OBD-II codes, a new `cantoolbox uds` command and the same options on `doip`, `LoadDiagnostics` in scripts, `decoded` in the API's UDS answers, `GET uds/names`, and the MCP tool `list_diagnostic_names`.
 - Limits: one ECU per file and one file at a time; DIDs with several values are written as bytes; an answer to a request for several DIDs at once is not split; API clients cannot load a `.diag` file, only use the one loaded; no ODX/PDX; no freeze-frame or extended DTC data.
+- Found while checking the tab in the running window (2026-12-25): the Trace tab uses about one full CPU core at only 160-180 frames/s, against 6 % on the Diagnostics tab, and accessibility tools then time out on the window. It is older than this phase; not fixed yet.
 - Tests are in `Phase17Tests.cs`: every type both ways, range checks, 20 kinds of mistake in a file, and the tab, the command line and the API against the demo ECU.
 
 ## Feature backlog (2026-12-05)
